@@ -31,6 +31,14 @@ NON_COMPANY_DOMAINS: frozenset[str] = frozenset(
         "personio.de", "teamtailor.com", "breezy.hr", "applytojob.com",
         "indeed.com", "glassdoor.com", "ziprecruiter.com", "monster.com",
         "linkedin.com", "otta.com", "wellfound.com", "angel.co",
+        # Recruiting CRMs and assessment tools. These appear in almost every
+        # posting from companies that use them and would otherwise outrank the
+        # company's own domain on prevalence alone.
+        "gem.com", "goodtime.io", "hired.com", "codility.com", "hackerrank.com",
+        "karat.com", "codesignal.com", "woven.teams", "metaview.ai",
+        "checkr.com", "sterlingcheck.com", "hireright.com", "gusto.com",
+        "rippling.com", "justworks.com", "sequoia.com", "lattice.com",
+        "cultureamp.com", "15five.com", "greenhouse.com",
         # Social and media
         "twitter.com", "x.com", "facebook.com", "instagram.com", "youtube.com",
         "tiktok.com", "medium.com", "substack.com", "reddit.com", "github.com",
@@ -55,6 +63,39 @@ SHARED_HOSTING_SUFFIXES: tuple[str, ...] = (
     ".wordpress.com", ".wixsite.com", ".squarespace.com", ".webflow.io",
     ".myshopify.com", ".blogspot.com", ".notion.site", ".pages.dev",
 )
+
+# Suffixes that are essentially never a company's primary site. A company
+# that owns acme.careers owns acme.com; the careers domain is a satellite.
+# Observed live: instacart.careers and dropbox.jobs beat the real domains on
+# prevalence because postings link them constantly.
+SATELLITE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        "careers", "jobs", "legal", "help", "support", "status", "blog",
+        "docs", "dev", "tech", "engineering", "design", "community",
+        "events", "shop", "store", "app", "cdn", "media", "press",
+    }
+)
+
+# Ranked preference among suffixes when the same label appears under several.
+# ".com" outranks ".io" outranks a country code outranks a satellite suffix.
+_SUFFIX_RANK: dict[str, int] = {"com": 0, "co": 1, "io": 2, "ai": 3, "net": 4, "org": 5}
+_SATELLITE_RANK = 90
+_DEFAULT_RANK = 10
+
+
+def suffix_rank(registrable: str) -> int:
+    """Lower is more likely to be the company's primary site."""
+    parts = registrable.split(".")
+    suffix = ".".join(parts[1:]) if len(parts) > 1 else ""
+    if suffix in SATELLITE_SUFFIXES:
+        return _SATELLITE_RANK
+    return _SUFFIX_RANK.get(suffix, _DEFAULT_RANK)
+
+
+def domain_label(registrable: str) -> str:
+    """The part before the public suffix: ``acme`` in ``acme.co.uk``."""
+    return registrable.split(".")[0] if registrable else ""
+
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>\)\]]+", re.IGNORECASE)
 # Bare domains in text, e.g. "visit acme.com" — weaker evidence than a link.
@@ -141,17 +182,29 @@ def infer_domains(
 ) -> list[DomainHint]:
     """Rank candidate domains for a company from text it published.
 
-    Ranking combines how often a domain appears across *distinct* documents --
-    a domain linked from twenty job postings is far better evidence than one
-    linked from a single posting -- with how much the domain resembles the
-    company name.
-    """
-    if not texts:
-        return []
+    Four signals, in decreasing order of reliability:
 
-    # Count documents containing each domain, not raw occurrences: a single
-    # posting that links its privacy policy six times should not outrank a
-    # domain that appears once in each of six postings.
+    1. **Name match.** The domain label equalling the normalised company name
+       is very high precision -- ``figma.com`` for Figma. Weighted heavily
+       because the alternative failure (a vendor domain linked from every
+       posting) is common and this is what distinguishes it.
+    2. **Prevalence.** How many *distinct* postings link it. A domain in
+       twenty postings is better evidence than one in a single posting, but
+       prevalence alone picks the company's recruiting CRM, so it cannot
+       dominate.
+    3. **Suffix quality.** Among domains sharing a label, ``.com`` beats
+       ``.jobs``. A satellite suffix is penalised outright: a company that owns
+       ``acme.careers`` owns ``acme.com``.
+    4. **Derived candidates.** If a label appears only under a satellite suffix
+       -- ``dropbox.tech``, ``dropbox.jobs`` -- the ``.com`` form is proposed
+       even though nothing linked it, because one cheap HTTP check is worth far
+       more than leaving the company domain-unresolved.
+
+    Nothing here asserts a domain. Verification decides; this only ranks what
+    is worth checking.
+    """
+    normalized_company = normalize_org_name(company_name).replace(" ", "")
+
     document_counts: Counter[str] = Counter()
     total_occurrences: Counter[str] = Counter()
     samples: dict[str, list[str]] = {}
@@ -165,36 +218,80 @@ def infer_domains(
                 match = _URL_RE.search(text)
                 samples[registrable] = [match.group(0)[:300]] if match else []
 
-    if not document_counts:
+    # --- Derived candidates -------------------------------------------------
+    derived: set[str] = set()
+    observed_labels = {domain_label(d) for d in document_counts}
+    for label in observed_labels:
+        if not label:
+            continue
+        # Only derive for a label we have reason to associate with this company:
+        # either it matches the name, or every observed form of it is a
+        # satellite. Deriving indiscriminately would propose a .com for every
+        # vendor mentioned in a posting.
+        forms = [d for d in document_counts if domain_label(d) == label]
+        all_satellite = all(suffix_rank(d) == _SATELLITE_RANK for d in forms)
+        matches_name = label == normalized_company
+        if not (all_satellite or matches_name):
+            continue
+        for suffix in ("com", "io", "ai", "co"):
+            proposal = f"{label}.{suffix}"
+            if proposal not in document_counts and is_plausible_company_domain(proposal):
+                derived.add(proposal)
+                break  # one derived form per label is enough to probe
+
+    if normalized_company and normalized_company not in observed_labels:
+        proposal = f"{normalized_company}.com"
+        if is_plausible_company_domain(proposal):
+            derived.add(proposal)
+
+    if not document_counts and not derived:
         return []
 
     document_total = max(1, len(texts))
     hints: list[DomainHint] = []
 
-    for registrable, doc_count in document_counts.items():
+    for registrable in set(document_counts) | derived:
+        is_derived = registrable in derived and registrable not in document_counts
+        doc_count = document_counts.get(registrable, 0)
         prevalence = doc_count / document_total
         affinity = _name_affinity(company_name, registrable)
-        # Prevalence dominates; name affinity breaks ties and rewards the
-        # obvious case without being able to invent a winner on its own.
-        weight = min(1.0, 0.7 * prevalence + 0.3 * affinity)
-        reasons = []
-        if prevalence >= 0.5:
-            reasons.append(f"linked from {doc_count}/{document_total} documents")
+        rank = suffix_rank(registrable)
+
+        if is_derived:
+            # Unlinked, so it has no prevalence evidence at all. Its whole case
+            # is the name match, and it must rank below anything observed with
+            # comparable affinity.
+            weight = 0.30 * affinity
+            reasons = ["derived from the company name; not linked directly"]
         else:
-            reasons.append(f"linked from {doc_count} document(s)")
-        if affinity >= 0.6:
-            reasons.append("domain matches company name")
+            weight = 0.45 * affinity + 0.40 * prevalence
+            reasons = [
+                f"linked from {doc_count}/{document_total} documents"
+                if prevalence < 0.5
+                else f"linked from {doc_count}/{document_total} documents"
+            ]
+            if affinity >= 0.99:
+                reasons.append("domain matches the company name exactly")
+            elif affinity >= 0.6:
+                reasons.append("domain resembles the company name")
+
+        if rank == _SATELLITE_RANK:
+            # A careers or docs domain is a satellite of the real one.
+            weight *= 0.35
+            reasons.append("satellite suffix, not a primary corporate domain")
+        elif rank <= 1:
+            weight += 0.10
 
         hints.append(
             DomainHint(
                 hostname=registrable,
                 registrable=registrable,
-                weight=round(weight, 4),
+                weight=round(max(0.0, min(1.0, weight)), 4),
                 reason="; ".join(reasons),
-                occurrences=total_occurrences[registrable],
+                occurrences=total_occurrences.get(registrable, 0),
                 sample_urls=samples.get(registrable, []),
             )
         )
 
-    hints.sort(key=lambda h: (h.weight, h.occurrences), reverse=True)
+    hints.sort(key=lambda h: (-h.weight, suffix_rank(h.registrable), -h.occurrences))
     return hints[:max_candidates]

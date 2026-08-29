@@ -227,3 +227,83 @@ with `greenhouse.io` and `eeoc.gov` correctly excluded. Companies whose
 postings link nothing of their own stay domain-unresolved and are picked up
 later by certificate-transparency and Common Crawl sources rather than guessed.
 
+---
+
+## D-011 — ICP ceiling: at most 200 employees
+**Date:** 2026-08-29 · **Status:** accepted (user-specified)
+
+**Decision.** An organization with more than 200 employees is out of ICP and is
+rejected outright, not merely scored low.
+
+**Consequence that matters.** Headcount is now the ICP's *hard* criterion, and
+the pipeline does not currently observe it. ATS boards give open-role counts,
+not headcount, so scoring falls back to a proxy: a company at the ceiling
+rarely posts more than ~25 roles at once.
+
+The proxy is weak in both directions — a 2,500-person company in a quiet
+quarter can post fifteen roles, and a fast-growing 150-person company can post
+thirty. It is therefore treated as a stopgap: an unverified headcount also
+costs score, so records where the gating criterion is unknown rank below ones
+where it is known. That discount is what will push headcount extraction up the
+work queue rather than leaving it comfortably deferred.
+
+**Measured effect.** Against a seed of thirteen well-known Greenhouse boards,
+twelve were rejected on size. That is the correct outcome and it exposes a
+sourcing problem, not a scoring one: boards of large, famous companies are the
+wrong discovery surface for an SMB ICP.
+
+---
+
+## D-012 — A domain the page does not corroborate cannot represent the company
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Context.** Domain candidates are inferred from links in job postings. A
+candidate can resolve perfectly and still belong to someone else.
+
+**Observed live.** Robinhood's postings linked `cerulli.com` (a research vendor)
+in every posting while `robinhood.com` was bot-blocked, so the vendor domain
+verified cleanly and took the primary slot — attributing another company's
+website to Robinhood. Asana's postings linked `gem.com` (their recruiting CRM)
+more often than `asana.com`.
+
+**Decision.** A verified domain must also be *corroborated* — every significant
+token of the company name appearing in the page title or body — before it can
+become the organization's primary domain or satisfy the ICP domain gate.
+Confidence bands: 0.9 corroborated, 0.7 DNS-confirmed exact name match,
+0.5 responded but unconfirmed. Promotion requires 0.7.
+
+**Reasoning.** Leaving a company domain-unresolved is a visible gap someone can
+fix. Attaching the wrong domain is invisible, propagates into entity resolution
+(domains are among the strongest merge signals), and exports as fact.
+
+---
+
+## D-013 — A blocked host is not a missing host
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Context.** `robinhood.com` and `doctolib.com` returned 403 to the crawler.
+Treated as unreachable, both companies ended up with no domain at all.
+
+**Decision.** Distinguish refusal (401/403/429) from non-existence (DNS or
+connection failure). When every HTTP probe was *refused*, DNS resolves, and the
+domain label exactly matches the normalised company name, the domain is
+accepted at 0.7 confidence with the reasoning recorded as evidence.
+
+**Reasoning.** Bot protection is ubiquitous on real company sites; equating it
+with "does not exist" would silently discard a large share of genuine prospects
+at scale. The bar is high precisely because nothing has actually seen the page.
+
+---
+
+## D-014 — The operator token never reaches the browser
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Decision.** The UI calls only same-origin `/api/*`. The dev server proxies to
+the API and attaches the bearer token server-side; in production a reverse
+proxy does the same. There is no login form and no token in browser storage.
+
+**Reasoning.** A token in `localStorage` is readable by any XSS in any frontend
+dependency, and this database is contact data. Keeping it server-side removes
+that class of failure rather than mitigating it. The UI code is identical in
+both environments because it only ever calls relative paths.
+

@@ -1,0 +1,266 @@
+/**
+ * Typed API client.
+ *
+ * All requests go to same-origin `/api/*`. In development Vite proxies that to
+ * the backend; in production a reverse proxy does. Keeping it same-origin means
+ * the operator token never has to live in browser storage, where any XSS would
+ * reach it.
+ */
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly requestId?: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+  });
+
+  if (!response.ok) {
+    const requestId = response.headers.get("x-request-id") ?? undefined;
+    let detail = response.statusText;
+    try {
+      const body = await response.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      /* a non-JSON error body is not itself an error worth reporting */
+    }
+    throw new ApiError(response.status, detail, requestId);
+  }
+
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export const api = {
+  get: <T,>(path: string) => request<T>(path),
+  post: <T,>(path: string) => request<T>(path, { method: "POST" }),
+};
+
+// --- Types (mirroring app/api/schemas.py) ---------------------------------
+
+export type OrgStatus =
+  | "discovered" | "enriching" | "qualified" | "active"
+  | "dormant" | "archived" | "rejected" | "merged";
+
+export interface OrganizationSummary {
+  id: string;
+  canonical_name: string;
+  primary_domain: string | null;
+  country_code: string | null;
+  industry: string | null;
+  employee_count: number | null;
+  status: OrgStatus;
+  icp_score: number | null;
+  icp_tier: "a" | "b" | "c" | "d" | null;
+  priority_score: number;
+  buyer_count: number;
+  evidence_count: number;
+  top_signal: string | null;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  refresh_due_at: string | null;
+}
+
+export interface DomainOut {
+  id: string;
+  hostname: string;
+  registrable_domain: string;
+  status: string;
+  is_primary: boolean;
+  resolves: boolean | null;
+  http_status: number | null;
+  title: string | null;
+  is_parked: boolean | null;
+  confidence: number;
+  last_checked_at: string | null;
+}
+
+export interface SignalOut {
+  id: string;
+  signal_type: string;
+  value_text: string | null;
+  value_json: Record<string, unknown> | null;
+  strength: number;
+  observed_at: string;
+  decays_at: string | null;
+  is_active: boolean;
+}
+
+export interface EmailOut {
+  id: string;
+  address: string;
+  status: string;
+  origin: string;
+  pattern_used: string | null;
+  has_mx: boolean | null;
+  is_role_account: boolean | null;
+  confidence: number;
+  last_validated_at: string | null;
+}
+
+export interface PersonOut {
+  id: string;
+  full_name: string;
+  title_raw: string | null;
+  buyer_tier: string;
+  function: string | null;
+  seniority_rank: number;
+  confidence: number;
+  verification_state: string;
+  linkedin_url: string | null;
+  emails: EmailOut[];
+}
+
+export interface ResolvedAttribute {
+  value: string | null;
+  value_json: Record<string, unknown> | null;
+  confidence: number;
+  verification_state: string;
+  source: string | null;
+  source_trust: number | null;
+  observed_at: string;
+  evidence_id: string;
+}
+
+export interface OrganizationDetail extends OrganizationSummary {
+  description: string | null;
+  legal_form: string | null;
+  founded_year: number | null;
+  icp_profile_key: string | null;
+  icp_reasons: IcpReasons | null;
+  icp_evaluated_at: string | null;
+  identity_confidence: number;
+  refresh_interval_days: number;
+  dormancy_level: number;
+  merged_into_id: string | null;
+  names: { name: string; name_type: string; is_primary: boolean }[];
+  domains: DomainOut[];
+  identifiers: { scheme: string; value: string; country_code: string | null }[];
+  locations: { city: string | null; region: string | null; country_code: string | null }[];
+  signals: SignalOut[];
+  people: PersonOut[];
+  technologies: { technology: string; category: string | null; confidence: number }[];
+  resolved_attributes: Record<string, ResolvedAttribute>;
+}
+
+export interface IcpReasons {
+  gates?: Record<string, string>;
+  weights?: Record<string, { points: number; of: number; [k: string]: unknown }>;
+  total?: number;
+}
+
+export interface EvidenceOut {
+  id: string;
+  attribute: string;
+  subject_type: string;
+  value_text: string | null;
+  value_json: Record<string, unknown> | null;
+  source_key: string | null;
+  source_trust: number | null;
+  source_url: string | null;
+  collector: string;
+  collector_version: string;
+  extraction_locator: string | null;
+  context_snippet: string | null;
+  confidence: number;
+  verification_state: string;
+  is_current: boolean;
+  observation_count: number;
+  observed_at: string;
+  last_seen_at: string;
+  has_raw_document: boolean;
+}
+
+export interface Paginated<T> {
+  total: number;
+  limit: number;
+  offset: number;
+  items: T[];
+}
+
+export interface QueueStat {
+  job_type: string;
+  pending: number;
+  running: number;
+  succeeded: number;
+  failed: number;
+  dead: number;
+  cancelled: number;
+  oldest_pending_age_seconds: number | null;
+}
+
+export interface DashboardStats {
+  organizations_total: number;
+  organizations_qualified: number;
+  organizations_active: number;
+  organizations_rejected: number;
+  organizations_discovered: number;
+  domains_verified: number;
+  buyers_total: number;
+  emails_deliverable: number;
+  evidence_rows: number;
+  raw_documents: number;
+  raw_bytes: number;
+  deduplicated_fetches: number;
+  merge_reviews_pending: number;
+  hosts_in_cooldown: number;
+  hosts_banned: number;
+  queue: QueueStat[];
+}
+
+export interface SourceOut {
+  key: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+  trust_score: number;
+  records_seen: number;
+  organizations_created: number;
+  organizations_qualified: number;
+  domains_resolved: number;
+  buyers_found: number;
+  qualification_rate: number | null;
+  creation_rate: number | null;
+  fetch_success_rate: number | null;
+  corroborations: number;
+  contradictions: number;
+  last_run_at: string | null;
+  last_success_at: string | null;
+}
+
+export interface HostHealthOut {
+  hostname: string;
+  total_requests: number;
+  total_failures: number;
+  total_blocks: number;
+  consecutive_failures: number;
+  consecutive_blocks: number;
+  min_interval_ms: number;
+  avg_latency_ms: number | null;
+  cooldown_until: string | null;
+  is_banned: boolean;
+  ban_reason: string | null;
+  last_request_at: string | null;
+}
+
+export interface MergeReviewOut {
+  id: string;
+  survivor_id: string;
+  candidate_id: string;
+  survivor_name: string | null;
+  candidate_name: string | null;
+  decision: string;
+  score: number;
+  rules_matched: { rules?: Record<string, number>; vetoes?: string[] } | null;
+  notes: string | null;
+  decided_at: string;
+}

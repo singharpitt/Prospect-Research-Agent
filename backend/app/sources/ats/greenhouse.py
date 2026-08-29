@@ -33,6 +33,7 @@ from app.acquisition.http import FetchError, fetch
 from app.core import evidence as ev
 from app.core.domain_inference import infer_domains
 from app.core.evidence_store import store_synthetic_document
+from app.core.geography import country_from_location
 from app.core.normalize import normalize_country_code
 from app.logging_setup import get_logger
 from app.models.base import SourceKind
@@ -64,34 +65,8 @@ def _strip_html(raw: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _country_from_location(location: str | None) -> str | None:
-    """Extract a country from a free-text office label.
-
-    Greenhouse office names look like "Berlin, DE", "London, UK" or
-    "San Francisco, CA". Only the trailing token is considered, and only when
-    it maps to a known country -- "CA" as California must not become Canada, so
-    an ambiguous token yields nothing rather than a guess.
-    """
-    if not location:
-        return None
-    tail = location.split(",")[-1].strip()
-    if not tail:
-        return None
-
-    # US state codes collide with country codes (CA, DE, IN, MD...). A bare
-    # two-letter token that is also a US state is treated as ambiguous.
-    US_STATES = {
-        "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID",
-        "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS",
-        "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK",
-        "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
-        "WI", "WY", "DC",
-    }
-    upper = tail.upper()
-    if len(upper) == 2 and upper in US_STATES:
-        return None
-
-    return normalize_country_code(tail)
+# Location parsing is shared across sources, so it lives in app.core.geography.
+_country_from_location = country_from_location
 
 
 def _parse_timestamp(value: str | None) -> datetime | None:
@@ -122,6 +97,19 @@ class GreenhouseAdapter(SourceAdapter):
             t for t in (str(x).strip() for x in tokens)
             if t and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", t)
         ]
+
+    @property
+    def max_response_bytes(self) -> int:
+        """Response cap for this source's structured API.
+
+        Larger than the default web-page cap on purpose: a board with hundreds
+        of postings legitimately returns tens of megabytes of JSON, and the
+        default 5 MB silently dropped whole companies (observed live: the
+        Databricks board failed outright). A known JSON API is a different risk
+        profile from an arbitrary web page, so it gets its own limit rather
+        than raising the global one.
+        """
+        return int(self.config.get("max_response_bytes") or 32 * 1024 * 1024)
 
     def discover(self) -> Iterator[OrgCandidate]:
         tokens = self.board_tokens
@@ -208,7 +196,9 @@ class GreenhouseAdapter(SourceAdapter):
         from app.acquisition.http import fetch_json
 
         try:
-            payload = fetch_json(self.session, url, check_robots=True)
+            payload = fetch_json(
+                self.session, url, check_robots=True, max_bytes=self.max_response_bytes
+            )
         except FetchError:
             self.result.fetch_failures += 1
             raise
@@ -249,16 +239,41 @@ class GreenhouseAdapter(SourceAdapter):
         candidate.locations = [label for label, _ in location_labels.most_common(20)]
 
         if country_counts:
+            total_located = sum(country_counts.values())
             top_country, count = country_counts.most_common(1)[0]
-            candidate.country_code = top_country
-            candidate.add(
-                "organization.country_code", top_country,
-                # Inferred from posting volume, not stated by the source, so
-                # this is deliberately weaker than a structured field.
-                confidence=ev.CONFIDENCE_SELECTOR,
-                locator="$.jobs[*].offices[*].name",
-                context=f"{count} of {sum(country_counts.values())} located postings",
+            concentration = count / total_located
+
+            # Where a company *hires* is solid evidence and is what a global
+            # ICP actually cares about. Where it is *headquartered* is not the
+            # same question, and posting volume is a poor proxy for it --
+            # observed live, this made Swiss Scandit look American and French
+            # Doctolib look German. So operating countries are recorded with
+            # full confidence and headquarters only as a weak hint.
+            candidate.attributes.append(
+                AttributeObservation(
+                    attribute="organization.operating_countries",
+                    value_json={
+                        "countries": dict(country_counts.most_common(10)),
+                        "located_postings": total_located,
+                    },
+                    confidence=ev.CONFIDENCE_STRUCTURED_FIELD,
+                    locator="$.jobs[*].offices[*].name",
+                )
             )
+
+            if concentration >= 0.7:
+                candidate.country_code = top_country
+                candidate.add(
+                    "organization.country_code", top_country,
+                    # A hint from hiring concentration, not a stated fact. A
+                    # ccTLD or a registry will outrank this during resolution.
+                    confidence=ev.CONFIDENCE_HEURISTIC,
+                    locator="$.jobs[*].offices[*].name",
+                    context=(
+                        f"{count} of {total_located} located postings "
+                        f"({concentration:.0%}) are in {top_country}"
+                    ),
+                )
 
         if candidate.locations:
             candidate.attributes.append(

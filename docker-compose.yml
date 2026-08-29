@@ -95,5 +95,31 @@ services:
           memory: 2g
           cpus: "4"
 
+  ui:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "${DOCKER_UID:-10001}:${DOCKER_GID:-10001}"
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./frontend:/app
+      # Keep the image's node_modules; the bind mount would otherwise hide it.
+      - /app/node_modules
+    environment:
+      NODE_ENV: development
+      API_TARGET: http://api:8000
+      # The dev server attaches this to proxied requests, so the token stays
+      # server-side and never reaches the browser.
+      API_TOKEN: ${API_TOKEN}
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "2"
+
 volumes:
   pgdata:

@@ -1,0 +1,219 @@
+"""Operator command line.
+
+    python -m app.cli seed          # install the default source catalogue
+    python -m app.cli run <source>  # queue a discovery run
+    python -m app.cli drain         # run queued jobs in the foreground
+    python -m app.cli stats         # print a summary
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+
+from app.db import session_scope
+from app.jobq import claim, complete, enqueue, fail, queue_stats
+from app.logging_setup import configure_logging, get_logger
+from app.models.base import OrgStatus, SourceKind
+from app.models.evidence import Source
+from app.models.organization import Organization
+from app.workers.registry import get_handler
+
+log = get_logger(__name__)
+
+
+# Seed board tokens, verified live against the Greenhouse API. Chosen for
+# geographic spread across the ICP's target countries rather than for size.
+GREENHOUSE_SEED_TOKENS = [
+    # United States
+    "stripe", "figma", "airbnb", "databricks", "gitlab", "dropbox",
+    "reddit", "robinhood", "instacart", "asana",
+    # United Kingdom
+    "monzo",
+    # France
+    "doctolib",
+    # Switzerland
+    "scandit",
+]
+
+DEFAULT_SOURCES = [
+    {
+        "key": "greenhouse",
+        "name": "Greenhouse job boards",
+        "kind": SourceKind.ATS,
+        "adapter": "ats.greenhouse",
+        "base_url": "https://boards-api.greenhouse.io",
+        # ATS boards are the company describing itself, so they are trusted
+        # well above a scraped directory — but below a government registry,
+        # which is why this is 0.8 rather than 0.95.
+        "trust_score": 0.8,
+        "trust_rationale": (
+            "First-party: the company writes its own board. Reliable for name, "
+            "locations and hiring activity. Not authoritative for legal identity."
+        ),
+        "config": {"board_tokens": GREENHOUSE_SEED_TOKENS},
+    },
+]
+
+
+def cmd_seed(args: argparse.Namespace) -> int:
+    """Install or update the default source catalogue. Idempotent."""
+    with session_scope() as session:
+        created = 0
+        updated = 0
+        for spec in DEFAULT_SOURCES:
+            existing = session.execute(
+                select(Source).where(Source.key == spec["key"])
+            ).scalar_one_or_none()
+
+            if existing is None:
+                session.add(Source(**spec))
+                created += 1
+                print(f"created source: {spec['key']}")
+            else:
+                # Refresh configuration but never reset measured statistics or
+                # a trust score the platform has learned.
+                existing.name = spec["name"]
+                existing.base_url = spec["base_url"]
+                if args.reset_config:
+                    existing.config = spec["config"]
+                    print(f"updated source config: {spec['key']}")
+                updated += 1
+
+        print(f"\n{created} created, {updated} already present")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    with session_scope() as session:
+        source = session.execute(
+            select(Source).where(Source.key == args.source)
+        ).scalar_one_or_none()
+        if source is None:
+            available = [
+                s.key for s in session.execute(select(Source)).scalars().all()
+            ]
+            print(f"unknown source '{args.source}'. available: {available}", file=sys.stderr)
+            return 1
+
+        job_id = enqueue(
+            session, "source.discover", {"source_id": str(source.id)},
+            priority=80.0, dedup_key=f"source.discover:{source.id}",
+        )
+        if job_id is None:
+            print(f"a discovery run for '{args.source}' is already queued")
+            return 0
+        print(f"queued source.discover for '{args.source}' (job {job_id})")
+    return 0
+
+
+def cmd_drain(args: argparse.Namespace) -> int:
+    """Run queued jobs in the foreground.
+
+    Useful for a controlled first run where watching the pipeline matters more
+    than throughput. The worker container does the same thing continuously.
+    """
+    processed = 0
+    while processed < args.max_jobs:
+        with session_scope() as session:
+            jobs = claim(session, "cli", limit=1, lease_seconds=3600)
+            if not jobs:
+                break
+            job_id = jobs[0].id
+            job_type = jobs[0].job_type
+
+        try:
+            with session_scope() as session:
+                job = session.get(type(jobs[0]), job_id)
+                handler_fn = get_handler(job_type)
+                if handler_fn is None:
+                    raise RuntimeError(f"no handler for {job_type}")
+                result = handler_fn(session, job)
+            with session_scope() as session:
+                complete(session, job_id, result if isinstance(result, dict) else None)
+            print(f"  ok   {job_type}  {json.dumps(result, default=str)[:160]}")
+        except Exception as exc:  # noqa: BLE001
+            with session_scope() as session:
+                fail(session, job_id, f"{type(exc).__name__}: {exc}")
+            print(f"  FAIL {job_type}  {type(exc).__name__}: {str(exc)[:160]}", file=sys.stderr)
+
+        processed += 1
+
+    print(f"\nprocessed {processed} job(s)")
+    return 0
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    with session_scope() as session:
+        print("Organizations by status")
+        rows = session.execute(
+            select(Organization.status, func.count(Organization.id))
+            .group_by(Organization.status)
+            .order_by(func.count(Organization.id).desc())
+        ).all()
+        if not rows:
+            print("  (none yet)")
+        for status, count in rows:
+            print(f"  {str(status):<12} {count:>6}")
+
+        print("\nQueue")
+        stats = queue_stats(session)
+        if not stats:
+            print("  (empty)")
+        for stat in stats:
+            print(
+                f"  {stat['job_type']:<28} pending={stat['pending']:<5} "
+                f"running={stat['running']:<4} dead={stat['dead']}"
+            )
+
+        print("\nTop prospects by priority")
+        top = session.execute(
+            select(Organization)
+            .where(Organization.status == OrgStatus.QUALIFIED)
+            .order_by(Organization.priority_score.desc())
+            .limit(10)
+        ).scalars().all()
+        if not top:
+            print("  (none qualified yet)")
+        for org in top:
+            print(
+                f"  {org.canonical_name[:34]:<34} "
+                f"{(org.primary_domain or '-')[:28]:<28} "
+                f"{org.country_code or '--':<3} icp={org.icp_score}"
+            )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    configure_logging()
+    parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    seed = sub.add_parser("seed", help="install the default source catalogue")
+    seed.add_argument(
+        "--reset-config", action="store_true",
+        help="overwrite existing source config with the bundled defaults",
+    )
+    seed.set_defaults(func=cmd_seed)
+
+    run = sub.add_parser("run", help="queue a discovery run")
+    run.add_argument("source", help="source key, e.g. greenhouse")
+    run.set_defaults(func=cmd_run)
+
+    drain = sub.add_parser("drain", help="run queued jobs in the foreground")
+    drain.add_argument("--max-jobs", type=int, default=100)
+    drain.set_defaults(func=cmd_drain)
+
+    stats = sub.add_parser("stats", help="print a summary")
+    stats.set_defaults(func=cmd_stats)
+
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

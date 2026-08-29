@@ -1,0 +1,499 @@
+"""ICP scoring: deciding which organizations are worth spending budget on.
+
+Scoring is **configuration, not code** (EDR-005). A profile is a data
+structure; changing what the platform targets is a config change, not a
+deploy. The bundled default reflects the locked scope -- global, weighted
+toward the countries whose public data is actually scrapeable.
+
+Two mechanisms, kept separate on purpose:
+
+*Gates* are pass/fail. An organization failing a gate scores zero and is
+rejected outright, regardless of how attractive it looks otherwise. The
+domain-resolvable gate is the important one: an organization with no verified
+domain cannot become a prospect, so spending crawl budget enriching it is
+waste.
+
+*Weights* are graded. They rank the survivors so the scheduler works the best
+prospects first rather than whatever arrived first.
+
+Every score carries its reasons. A number with no explanation cannot be tuned,
+and an operator asking "why is this a 40?" deserves an answer.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from app.logging_setup import get_logger
+
+log = get_logger(__name__)
+
+
+@dataclass
+class ICPProfile:
+    """One target definition. Several may be active at once."""
+
+    key: str
+    name: str
+
+    # --- Gates (pass/fail) ---
+    #: Empty means "any country". Otherwise an allowlist of ISO-3166 alpha-2.
+    allowed_countries: list[str] = field(default_factory=list)
+    #: Organizations without a resolvable domain cannot become prospects.
+    require_domain: bool = True
+    #: Hard ceiling on company size. Above this the organization is out of ICP
+    #: regardless of how attractive it otherwise looks.
+    max_employee_count: int | None = 200
+    #: Used only when employee count is unknown. Open roles run roughly 5-15%
+    #: of headcount, so a company at the 200 ceiling rarely posts more than
+    #: ~25 at once. This is a stopgap: the proxy is genuinely weak in both
+    #: directions (a 2,500-person company with a quiet quarter can post 20),
+    #: which is why an unknown headcount also costs score below.
+    max_open_roles_proxy: int = 25
+    #: Name patterns that disqualify outright, e.g. recruitment agencies whose
+    #: job boards would otherwise flood an ATS-driven pipeline.
+    excluded_name_patterns: list[str] = field(default_factory=list)
+    excluded_domains: list[str] = field(default_factory=list)
+
+    # --- Weights (0-100 total) ---
+    country_weights: dict[str, float] = field(default_factory=dict)
+    weight_country: float = 25.0
+    weight_size: float = 20.0
+    weight_hiring_signal: float = 25.0
+    weight_function_fit: float = 20.0
+    weight_completeness: float = 10.0
+
+    #: Preferred size bands, expressed in open roles because that is what an
+    #: ATS actually gives us. Employee count is used instead when known.
+    ideal_open_roles: tuple[int, int] = (2, 20)
+    ideal_employee_range: tuple[int, int] = (10, 200)
+
+    #: Hiring departments that indicate the buyer functions we care about.
+    target_functions: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        return asdict(self)
+
+
+# Recruitment and outsourcing firms post enormous volumes of jobs on behalf of
+# other companies. Left in, they would dominate an ATS-driven pipeline while
+# being the least useful prospects in it.
+DEFAULT_EXCLUDED_NAME_PATTERNS = [
+    r"\brecruit(ing|ment|ers?)\b",
+    r"\bstaffing\b",
+    r"\btalent\s+(solutions|partners|acquisition)\b",
+    r"\bhead\s?hunt(ing|ers?)\b",
+    r"\bemployment\s+agency\b",
+    r"\btemp(orary)?\s+agency\b",
+    r"\boutsourc(ing|ed)\b",
+    r"\bmanpower\b",
+    r"\bplacement\s+services\b",
+]
+
+
+DEFAULT_PROFILE = ICPProfile(
+    key="global_default",
+    name="Global (scraping-capacity weighted)",
+    # Countries chosen by whether their public data is genuinely obtainable
+    # for free, not by sales territory.
+    allowed_countries=[
+        "US", "GB", "FR", "AU", "CH", "CA", "IE", "DE", "NL",
+        "SE", "NO", "DK", "FI", "BE", "AT", "NZ", "SG", "ES", "IT",
+    ],
+    country_weights={
+        # Tier 1: rich free registries *and* free officer/director data.
+        "GB": 1.00, "US": 1.00, "FR": 0.95, "AU": 0.90, "CH": 0.90, "CA": 0.85,
+        # Tier 2: reachable, thinner public identity data.
+        "IE": 0.80, "NL": 0.75, "DE": 0.70, "SE": 0.70, "DK": 0.70,
+        "NO": 0.70, "FI": 0.70, "BE": 0.65, "AT": 0.65, "NZ": 0.65,
+        "SG": 0.65, "ES": 0.60, "IT": 0.60,
+    },
+    require_domain=True,
+    max_employee_count=200,
+    max_open_roles_proxy=25,
+    excluded_name_patterns=DEFAULT_EXCLUDED_NAME_PATTERNS,
+    target_functions=[
+        "sales", "marketing", "revenue", "growth", "business development",
+        "operations", "finance", "engineering", "product", "people", "it",
+    ],
+)
+
+
+_PROFILE_CACHE: dict[str, ICPProfile] | None = None
+
+
+def load_profiles(path: str | None = None) -> dict[str, ICPProfile]:
+    """Load ICP profiles, falling back to the bundled default.
+
+    A malformed or missing file is a configuration problem, not a reason to
+    stop scoring -- the default profile keeps the pipeline running and the
+    failure is logged loudly.
+    """
+    global _PROFILE_CACHE
+    if _PROFILE_CACHE is not None and path is None:
+        return _PROFILE_CACHE
+
+    profiles: dict[str, ICPProfile] = {DEFAULT_PROFILE.key: DEFAULT_PROFILE}
+
+    candidate = Path(path) if path else Path("/app/icp/profiles.json")
+    if candidate.exists():
+        try:
+            raw = json.loads(candidate.read_text())
+            for entry in raw.get("profiles", []):
+                profile = ICPProfile(**entry)
+                profiles[profile.key] = profile
+            log.info("icp.profiles_loaded", path=str(candidate), count=len(profiles))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            log.error(
+                "icp.profiles_invalid", path=str(candidate), error=str(exc)[:300],
+                note="falling back to the bundled default profile",
+            )
+
+    if path is None:
+        _PROFILE_CACHE = profiles
+    return profiles
+
+
+def get_profile(key: str = "global_default") -> ICPProfile:
+    return load_profiles().get(key, DEFAULT_PROFILE)
+
+
+def reset_profile_cache() -> None:
+    global _PROFILE_CACHE
+    _PROFILE_CACHE = None
+
+
+@dataclass
+class ICPResult:
+    score: float
+    passed: bool
+    profile_key: str
+    reasons: dict[str, Any]
+
+    @property
+    def tier(self) -> str:
+        if not self.passed:
+            return "rejected"
+        if self.score >= 75:
+            return "a"
+        if self.score >= 50:
+            return "b"
+        if self.score >= 30:
+            return "c"
+        return "d"
+
+
+@dataclass
+class ScoringInput:
+    """What the scorer needs, gathered by the caller.
+
+    A plain data object rather than an ORM row so scoring can be unit-tested
+    and reasoned about without a database.
+    """
+
+    name: str
+    country_code: str | None = None
+    has_verified_domain: bool = False
+    primary_domain: str | None = None
+    open_roles: int | None = None
+    employee_count: int | None = None
+    hiring_departments: dict[str, int] = field(default_factory=dict)
+    hiring_signal_strength: float = 0.0
+    hiring_signal_age_days: float | None = None
+    industry: str | None = None
+    description: str | None = None
+    known_attributes: int = 0
+    #: Countries the organization demonstrably operates in, from office
+    #: locations. Distinct from `country_code`, which is a headquarters claim.
+    operating_countries: list[str] = field(default_factory=list)
+
+
+def _band_score(value: float, low: float, high: float) -> float:
+    """1.0 inside the band, tapering outside rather than dropping to zero.
+
+    A hard cut-off would make a company with 2 open roles worth exactly as
+    little as one with none, which is not true.
+    """
+    if low <= value <= high:
+        return 1.0
+    if value < low:
+        return max(0.15, value / low) if low > 0 else 0.15
+    # Above the band: large organizations are still reachable, just less ideal.
+    overshoot = (value - high) / max(high, 1.0)
+    return max(0.25, 1.0 / (1.0 + overshoot))
+
+
+def score(candidate: ScoringInput, profile: ICPProfile | None = None) -> ICPResult:
+    """Score one organization against a profile."""
+    profile = profile or get_profile()
+    reasons: dict[str, Any] = {"gates": {}, "weights": {}}
+
+    # Gate order is cheapest-and-most-decisive first, so a rejection reports the
+    # most useful reason rather than whichever check happened to run earliest.
+    # --- Gates -------------------------------------------------------------
+    if profile.allowed_countries:
+        allowed = set(profile.allowed_countries)
+        operating_in_profile = sorted(set(candidate.operating_countries) & allowed)
+
+        if operating_in_profile:
+            # Where a company operates is the question this gate is really
+            # asking, and it is far better evidence than a headquarters guessed
+            # from posting volume. A company hiring in London is reachable even
+            # if its registered office is elsewhere.
+            reasons["gates"]["country"] = (
+                f"passed: operates in {', '.join(operating_in_profile)}"
+            )
+        elif candidate.country_code is None and not candidate.operating_countries:
+            # Unknown is not a failure: the country may simply not have been
+            # discovered yet, and rejecting on absence would discard companies
+            # the pipeline has not finished enriching.
+            reasons["gates"]["country"] = "unknown; not yet rejected"
+        elif candidate.country_code and candidate.country_code in allowed:
+            reasons["gates"]["country"] = f"passed: {candidate.country_code}"
+        else:
+            observed = candidate.operating_countries or (
+                [candidate.country_code] if candidate.country_code else []
+            )
+            reasons["gates"]["country"] = (
+                f"failed: {', '.join(observed) or 'unknown'} not in profile"
+            )
+            return ICPResult(0.0, False, profile.key, reasons)
+
+    haystack = f"{candidate.name} {candidate.description or ''}".lower()
+    for pattern in profile.excluded_name_patterns:
+        if re.search(pattern, haystack, re.IGNORECASE):
+            reasons["gates"]["exclusion"] = f"failed: matched {pattern!r}"
+            return ICPResult(0.0, False, profile.key, reasons)
+    reasons["gates"]["exclusion"] = "passed"
+
+    # --- Size ceiling -------------------------------------------------------
+    if profile.max_employee_count is not None:
+        if candidate.employee_count is not None:
+            if candidate.employee_count > profile.max_employee_count:
+                reasons["gates"]["size"] = (
+                    f"failed: {candidate.employee_count} employees exceeds the "
+                    f"{profile.max_employee_count} ceiling"
+                )
+                return ICPResult(0.0, False, profile.key, reasons)
+            reasons["gates"]["size"] = f"passed: {candidate.employee_count} employees"
+        elif (
+            candidate.open_roles is not None
+            and candidate.open_roles > profile.max_open_roles_proxy
+        ):
+            # Headcount is unknown, but a board this size cannot belong to a
+            # company under the ceiling. Recorded as inferred so the reason is
+            # honest about what was actually observed.
+            reasons["gates"]["size"] = (
+                f"failed: {candidate.open_roles} open roles implies well over "
+                f"{profile.max_employee_count} employees (headcount not directly known)"
+            )
+            return ICPResult(0.0, False, profile.key, reasons)
+        else:
+            reasons["gates"]["size"] = (
+                f"passed: {candidate.open_roles} open roles, headcount unknown"
+                if candidate.open_roles is not None
+                else "passed: size unknown"
+            )
+
+    if profile.require_domain and not candidate.has_verified_domain:
+        reasons["gates"]["domain"] = "failed: no verified domain"
+        return ICPResult(0.0, False, profile.key, reasons)
+    reasons["gates"]["domain"] = "passed"
+
+    if candidate.primary_domain and candidate.primary_domain in profile.excluded_domains:
+        reasons["gates"]["domain_exclusion"] = "failed: domain on exclusion list"
+        return ICPResult(0.0, False, profile.key, reasons)
+
+    # --- Weights -----------------------------------------------------------
+    total = 0.0
+
+    # Score against the best-weighted country the organization is present in,
+    # since a company operating in several target markets is at least as
+    # reachable as one confined to the weakest of them.
+    present_in = [c for c in candidate.operating_countries if c]
+    if candidate.country_code:
+        present_in.append(candidate.country_code)
+    if present_in:
+        country_factor = max(
+            profile.country_weights.get(code, 0.5) for code in present_in
+        )
+    else:
+        country_factor = 0.4  # unknown is worth less than a known good country
+    country_points = profile.weight_country * country_factor
+    total += country_points
+    reasons["weights"]["country"] = {
+        "factor": round(country_factor, 3),
+        "points": round(country_points, 2),
+        "of": profile.weight_country,
+    }
+
+    if candidate.employee_count is not None:
+        size_factor = _band_score(
+            candidate.employee_count, *profile.ideal_employee_range
+        )
+        size_basis = f"{candidate.employee_count} employees"
+    elif candidate.open_roles is not None:
+        # Headcount is the ICP's hard criterion, so a record that only has a
+        # proxy for it is genuinely less certain and should not rank alongside
+        # one where the number is known. The discount is what pushes headcount
+        # enrichment up the priority queue.
+        size_factor = _band_score(candidate.open_roles, *profile.ideal_open_roles) * 0.6
+        size_basis = f"{candidate.open_roles} open roles (headcount unverified)"
+    else:
+        size_factor = 0.25
+        size_basis = "size unknown"
+    size_points = profile.weight_size * size_factor
+    total += size_points
+    reasons["weights"]["size"] = {
+        "basis": size_basis,
+        "factor": round(size_factor, 3),
+        "points": round(size_points, 2),
+        "of": profile.weight_size,
+    }
+
+    signal_factor = max(0.0, min(1.0, candidate.hiring_signal_strength))
+    if candidate.hiring_signal_age_days is not None:
+        # A signal is only a buying trigger while it is current.
+        freshness = max(0.0, 1.0 - candidate.hiring_signal_age_days / 180.0)
+        signal_factor *= freshness
+    signal_points = profile.weight_hiring_signal * signal_factor
+    total += signal_points
+    reasons["weights"]["hiring_signal"] = {
+        "strength": round(candidate.hiring_signal_strength, 3),
+        "age_days": candidate.hiring_signal_age_days,
+        "points": round(signal_points, 2),
+        "of": profile.weight_hiring_signal,
+    }
+
+    matched_functions: list[str] = []
+    if candidate.hiring_departments and profile.target_functions:
+        department_text = " ".join(candidate.hiring_departments).lower()
+        matched_functions = [
+            function
+            for function in profile.target_functions
+            if function in department_text
+        ]
+        function_factor = min(1.0, len(matched_functions) / 3.0)
+    else:
+        function_factor = 0.3
+    function_points = profile.weight_function_fit * function_factor
+    total += function_points
+    reasons["weights"]["function_fit"] = {
+        "matched": matched_functions,
+        "points": round(function_points, 2),
+        "of": profile.weight_function_fit,
+    }
+
+    # Completeness rewards records the pipeline can actually act on, which
+    # keeps the scheduler from prioritising half-empty shells.
+    completeness_factor = min(1.0, candidate.known_attributes / 8.0)
+    completeness_points = profile.weight_completeness * completeness_factor
+    total += completeness_points
+    reasons["weights"]["completeness"] = {
+        "known_attributes": candidate.known_attributes,
+        "points": round(completeness_points, 2),
+        "of": profile.weight_completeness,
+    }
+
+    final = round(max(0.0, min(100.0, total)), 2)
+    reasons["total"] = final
+    return ICPResult(final, True, profile.key, reasons)
+
+
+def score_organization(session, organization, profile: ICPProfile | None = None) -> ICPResult:
+    """Score a persisted organization by gathering its facts first."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
+    from app.models.base import DomainStatus
+    from app.models.evidence import Evidence, Signal
+    from app.models.organization import Domain
+
+    from app.workers.handlers.domains import PRIMARY_DOMAIN_MIN_CONFIDENCE
+
+    # "Verified" alone is not enough: a domain that responded but whose page
+    # never mentions this company may well belong to someone else, and
+    # qualifying on it would export another company's website as this one's.
+    verified = session.execute(
+        select(Domain)
+        .where(
+            Domain.organization_id == organization.id,
+            Domain.status == DomainStatus.VERIFIED,
+            Domain.confidence >= PRIMARY_DOMAIN_MIN_CONFIDENCE,
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+
+    departments: dict[str, int] = {}
+    operating_countries: set[str] = set()
+    open_roles: int | None = None
+    for evidence in session.execute(
+        select(Evidence).where(
+            Evidence.organization_id == organization.id,
+            Evidence.attribute.in_(
+                [
+                    "organization.hiring_departments",
+                    "organization.open_roles",
+                    "organization.operating_countries",
+                ]
+            ),
+        )
+    ).scalars().all():
+        if evidence.attribute == "organization.hiring_departments" and evidence.value_json:
+            departments.update(evidence.value_json.get("departments", {}))
+        elif evidence.attribute == "organization.operating_countries" and evidence.value_json:
+            operating_countries.update(evidence.value_json.get("countries", {}))
+        elif evidence.attribute == "organization.open_roles" and evidence.value_text:
+            try:
+                open_roles = max(open_roles or 0, int(evidence.value_text))
+            except ValueError:
+                pass
+
+    signal = session.execute(
+        select(Signal)
+        .where(Signal.organization_id == organization.id, Signal.signal_type == "hiring")
+        .order_by(Signal.observed_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    age_days = None
+    if signal is not None and signal.observed_at is not None:
+        observed = signal.observed_at
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=timezone.utc)
+        age_days = (datetime.now(timezone.utc) - observed).total_seconds() / 86400.0
+
+    known = session.execute(
+        select(Evidence.attribute)
+        .where(
+            Evidence.organization_id == organization.id,
+            Evidence.is_current.is_(True),
+        )
+        .distinct()
+    ).scalars().all()
+
+    return score(
+        ScoringInput(
+            name=organization.canonical_name,
+            country_code=organization.country_code,
+            has_verified_domain=verified is not None,
+            primary_domain=organization.primary_domain,
+            open_roles=open_roles,
+            employee_count=organization.employee_count,
+            hiring_departments=departments,
+            hiring_signal_strength=signal.strength if signal else 0.0,
+            hiring_signal_age_days=age_days,
+            industry=organization.industry,
+            description=organization.description,
+            known_attributes=len(known),
+            operating_countries=sorted(operating_countries),
+        ),
+        profile,
+    )

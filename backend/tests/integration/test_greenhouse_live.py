@@ -52,9 +52,19 @@ def test_adapter_yields_a_usable_candidate_from_the_live_api(db, greenhouse_sour
     assert best.registrable == "figma.com", f"got {best.registrable}"
     assert best.weight > 0.5
 
-    # Geography, without guessing — required for a global ICP.
-    assert candidate.country_code is not None
+    # Geography, without guessing. A company hiring across several countries
+    # has no single headquarters the postings can prove, so country_code is
+    # deliberately left unset; what *is* recorded is where it demonstrably
+    # operates, which is the question a global ICP actually asks.
     assert candidate.locations
+    operating = [
+        a for a in candidate.attributes
+        if a.attribute == "organization.operating_countries"
+    ]
+    assert operating, "office locations must yield operating countries"
+    countries = operating[0].value_json["countries"]
+    assert countries, "at least one country must be resolved from office labels"
+    assert all(len(c) == 2 and c.isupper() for c in countries), countries
 
     # A live buying signal, not a static fact.
     hiring = [s for s in candidate.signals if s.signal_type == "hiring"]
