@@ -1,0 +1,98 @@
+"""Application settings, loaded from the environment.
+
+Every setting has a safe default except secrets, which must be supplied
+explicitly so that a misconfigured deployment fails loudly rather than
+silently running with a well-known credential.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+    )
+
+    # --- Environment ---
+    app_env: Literal["development", "test", "production"] = "development"
+    log_level: str = "INFO"
+    log_format: Literal["json", "console"] = "json"
+
+    # --- Database ---
+    postgres_user: str = "pra"
+    postgres_password: str = ""
+    postgres_db: str = "pra"
+    postgres_host: str = "db"
+    postgres_port: int = 5432
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+
+    # --- API ---
+    api_host: str = "0.0.0.0"
+    api_port: int = 8000
+    api_token: str = ""
+    cors_origins: str = "http://localhost:5173"
+
+    # --- Acquisition / crawl safety ---
+    crawl_user_agent: str = (
+        "ProspectResearchAgent/0.1 "
+        "(+https://github.com/singharpitt/Prospect-Research-Agent)"
+    )
+    crawl_global_concurrency: int = 8
+    crawl_per_host_concurrency: int = 1
+    crawl_per_host_min_interval_ms: int = 1500
+    crawl_timeout_seconds: float = 20.0
+    crawl_max_response_bytes: int = 5 * 1024 * 1024
+    crawl_respect_robots: bool = True
+
+    # --- Evidence storage ---
+    evidence_dir: str = "/data/evidence"
+    evidence_compress: bool = True
+
+    # --- Workers ---
+    worker_concurrency: int = 4
+    worker_poll_interval_ms: int = 1000
+
+    # --- Optional free provider keys (never required) ---
+    companies_house_api_key: str = ""
+
+    @field_validator("log_level")
+    @classmethod
+    def _upper(cls, v: str) -> str:
+        return v.upper()
+
+    @property
+    def database_url(self) -> str:
+        return (
+            f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    def require_secrets(self) -> None:
+        """Fail fast in production if a secret was left at its empty default."""
+        if self.app_env != "production":
+            return
+        missing = [
+            name
+            for name in ("postgres_password", "api_token")
+            if not getattr(self, name)
+        ]
+        if missing:
+            raise RuntimeError(
+                f"Refusing to start in production without: {', '.join(missing)}"
+            )
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
