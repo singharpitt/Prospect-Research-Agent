@@ -1,0 +1,145 @@
+"""Shared test fixtures.
+
+Integration tests run against a **real** PostgreSQL database, not SQLite. The
+queue depends on ``FOR UPDATE SKIP LOCKED``, the schema depends on JSONB,
+partial unique indexes and ``gen_random_uuid()``, and entity resolution depends
+on ``pg_trgm``. A SQLite stand-in would pass while testing none of the
+behaviour that actually matters.
+
+The schema is created by running the real Alembic migrations, so every test run
+also verifies that migrations apply cleanly to an empty database.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import Iterator
+
+import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+TEST_DB_NAME = os.environ.get("TEST_POSTGRES_DB", "pra_test")
+
+
+def _admin_url() -> str:
+    from app.config import get_settings
+
+    s = get_settings()
+    return (
+        f"postgresql+psycopg://{s.postgres_user}:{s.postgres_password}"
+        f"@{s.postgres_host}:{s.postgres_port}/postgres"
+    )
+
+
+def _test_db_url() -> str:
+    from app.config import get_settings
+
+    s = get_settings()
+    return (
+        f"postgresql+psycopg://{s.postgres_user}:{s.postgres_password}"
+        f"@{s.postgres_host}:{s.postgres_port}/{TEST_DB_NAME}"
+    )
+
+
+def _postgres_available() -> bool:
+    try:
+        engine = create_engine(_admin_url(), pool_pre_ping=True)
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        engine.dispose()
+        return True
+    except Exception:
+        return False
+
+
+@pytest.fixture(scope="session")
+def db_engine() -> Iterator[Engine]:
+    """Session-scoped engine bound to a freshly migrated test database."""
+    if not _postgres_available():
+        pytest.skip("PostgreSQL is not reachable; integration tests skipped")
+
+    admin = create_engine(_admin_url(), isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        # Drop and recreate so every run starts from a known-empty database.
+        conn.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = :db AND pid <> pg_backend_pid()"
+            ),
+            {"db": TEST_DB_NAME},
+        )
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{TEST_DB_NAME}"'))
+        conn.execute(text(f'CREATE DATABASE "{TEST_DB_NAME}"'))
+    admin.dispose()
+
+    # Point the application at the test database, then migrate it.
+    os.environ["POSTGRES_DB"] = TEST_DB_NAME
+    from app.config import get_settings
+
+    get_settings.cache_clear()
+
+    from alembic import command
+    from alembic.config import Config
+
+    alembic_cfg = Config("alembic.ini")
+    alembic_cfg.set_main_option("sqlalchemy.url", _test_db_url())
+    command.upgrade(alembic_cfg, "head")
+
+    engine = create_engine(_test_db_url(), future=True)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def db(db_engine: Engine) -> Iterator[Session]:
+    """Function-scoped session. Every test starts from an empty schema."""
+    maker = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False, future=True)
+    session = maker()
+    try:
+        yield session
+    finally:
+        session.rollback()
+        session.close()
+        _truncate_all(db_engine)
+
+
+def _truncate_all(engine: Engine) -> None:
+    """Empty every table between tests.
+
+    TRUNCATE rather than a rollback-per-test: the queue tests need real
+    committed rows so that a *second* connection can see and claim them,
+    which a transaction-wrapped test cannot provide.
+    """
+    with engine.begin() as conn:
+        tables = [
+            r[0]
+            for r in conn.execute(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                )
+            )
+        ]
+        if tables:
+            joined = ", ".join(f'"{t}"' for t in tables)
+            conn.execute(text(f"TRUNCATE {joined} RESTART IDENTITY CASCADE"))
+
+
+@pytest.fixture
+def second_db(db_engine: Engine) -> Iterator[Session]:
+    """A second, independent session -- for testing concurrent claims."""
+    maker = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False, future=True)
+    session = maker()
+    try:
+        yield session
+    finally:
+        session.rollback()
+        session.close()
+
+
+@pytest.fixture
+def worker_id() -> str:
+    return f"test-worker-{uuid.uuid4().hex[:8]}"

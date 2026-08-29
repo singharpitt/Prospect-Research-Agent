@@ -1,0 +1,281 @@
+"""Queue behaviour under the conditions that actually occur in production:
+concurrent workers, crashed workers, duplicate enqueues and exhausted retries.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app.jobq import queue as q
+from app.models.base import JobStatus
+from app.models.ops import Job
+
+pytestmark = pytest.mark.integration
+
+
+def _pending_count(session) -> int:
+    return session.execute(
+        select(Job).where(Job.status == JobStatus.PENDING)
+    ).scalars().all().__len__()
+
+
+class TestEnqueue:
+    def test_enqueue_returns_id_and_persists(self, db, worker_id):
+        job_id = q.enqueue(db, "test.job", {"n": 1})
+        db.commit()
+        assert job_id is not None
+        job = db.get(Job, job_id)
+        assert job.job_type == "test.job"
+        assert job.payload == {"n": 1}
+        assert job.status == JobStatus.PENDING
+        assert job.attempts == 0
+
+    def test_dedup_key_suppresses_a_duplicate_while_outstanding(self, db):
+        first = q.enqueue(db, "site.fetch", {"url": "https://a.com"}, dedup_key="fetch:a.com")
+        db.commit()
+        second = q.enqueue(db, "site.fetch", {"url": "https://a.com"}, dedup_key="fetch:a.com")
+        db.commit()
+
+        assert first is not None
+        assert second is None, "a duplicate enqueue must not create a second crawl"
+        assert db.execute(select(Job)).scalars().all().__len__() == 1
+
+    def test_dedup_key_is_reusable_once_the_job_finishes(self, db, worker_id):
+        """Otherwise a URL could only ever be fetched once, defeating refresh."""
+        first = q.enqueue(db, "site.fetch", {}, dedup_key="fetch:a.com")
+        db.commit()
+        claimed = q.claim(db, worker_id)
+        q.complete(db, claimed[0].id)
+        db.commit()
+
+        second = q.enqueue(db, "site.fetch", {}, dedup_key="fetch:a.com")
+        db.commit()
+        assert second is not None and second != first
+
+    def test_without_dedup_key_duplicates_are_allowed(self, db):
+        a = q.enqueue(db, "test.job", {})
+        b = q.enqueue(db, "test.job", {})
+        db.commit()
+        assert a != b
+
+
+class TestClaim:
+    def test_claim_marks_running_and_increments_attempts(self, db, worker_id):
+        q.enqueue(db, "test.job", {})
+        db.commit()
+
+        jobs = q.claim(db, worker_id)
+        db.commit()
+
+        assert len(jobs) == 1
+        job = db.get(Job, jobs[0].id)
+        assert job.status == JobStatus.RUNNING
+        assert job.locked_by == worker_id
+        assert job.attempts == 1
+        assert job.lease_expires_at is not None
+
+    def test_higher_priority_runs_first(self, db, worker_id):
+        q.enqueue(db, "test.job", {"tag": "low"}, priority=1.0)
+        q.enqueue(db, "test.job", {"tag": "high"}, priority=99.0)
+        db.commit()
+
+        jobs = q.claim(db, worker_id, limit=1)
+        db.commit()
+        assert jobs[0].payload["tag"] == "high", "queue must be priority-ordered, not FIFO"
+
+    def test_future_run_after_is_not_claimable(self, db, worker_id):
+        from datetime import datetime, timezone
+
+        q.enqueue(
+            db, "test.job", {},
+            run_after=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        db.commit()
+        assert q.claim(db, worker_id) == []
+
+    def test_job_type_filter(self, db, worker_id):
+        q.enqueue(db, "type.a", {})
+        q.enqueue(db, "type.b", {})
+        db.commit()
+
+        jobs = q.claim(db, worker_id, job_types=["type.b"], limit=10)
+        db.commit()
+        assert len(jobs) == 1 and jobs[0].job_type == "type.b"
+
+    def test_two_workers_never_claim_the_same_job(self, db, second_db, worker_id):
+        """The core SKIP LOCKED guarantee. A double claim means a double crawl."""
+        for i in range(6):
+            q.enqueue(db, "test.job", {"i": i})
+        db.commit()
+
+        a = q.claim(db, "worker-a", limit=3)
+        b = q.claim(second_db, "worker-b", limit=3)
+        db.commit()
+        second_db.commit()
+
+        ids_a = {j.id for j in a}
+        ids_b = {j.id for j in b}
+        assert len(ids_a) == 3 and len(ids_b) == 3
+        assert ids_a.isdisjoint(ids_b), "a job was handed to two workers"
+
+    def test_claim_on_empty_queue_returns_empty(self, db, worker_id):
+        assert q.claim(db, worker_id) == []
+
+
+class TestFailureAndRetry:
+    def test_failure_schedules_a_backoff_retry(self, db, worker_id):
+        q.enqueue(db, "test.job", {}, max_attempts=3)
+        db.commit()
+        job = q.claim(db, worker_id)[0]
+        db.commit()
+
+        status = q.fail(db, job.id, "connection reset")
+        db.commit()
+
+        assert status == JobStatus.PENDING.value
+        reloaded = db.get(Job, job.id)
+        assert reloaded.status == JobStatus.PENDING
+        assert reloaded.last_error == "connection reset"
+        assert reloaded.locked_by is None
+        # Backoff must actually delay the retry, or a failing host gets hammered.
+        from datetime import datetime, timezone
+        assert reloaded.run_after > datetime.now(timezone.utc)
+
+    def test_job_dies_after_max_attempts_and_is_retained(self, db, worker_id):
+        q.enqueue(db, "test.job", {}, max_attempts=2)
+        db.commit()
+
+        for _ in range(2):
+            claimed = q.claim(db, worker_id)
+            db.commit()
+            if not claimed:
+                # Backoff pushed run_after into the future; force it back.
+                db.execute(
+                    Job.__table__.update().values(
+                        run_after=Job.__table__.c.created_at
+                    )
+                )
+                db.commit()
+                claimed = q.claim(db, worker_id)
+                db.commit()
+            status = q.fail(db, claimed[0].id, "boom")
+            db.commit()
+
+        assert status == JobStatus.DEAD.value
+        dead = db.execute(select(Job).where(Job.status == JobStatus.DEAD)).scalars().all()
+        assert len(dead) == 1, "dead jobs must be retained for inspection, not deleted"
+        assert dead[0].last_error == "boom"
+
+    def test_retry_false_kills_immediately(self, db, worker_id):
+        """Permanent errors (404, blocked host) must not burn retry budget."""
+        q.enqueue(db, "test.job", {}, max_attempts=5)
+        db.commit()
+        job = q.claim(db, worker_id)[0]
+        db.commit()
+
+        status = q.fail(db, job.id, "404 not found", retry=False)
+        db.commit()
+        assert status == JobStatus.DEAD.value
+
+    def test_long_error_is_truncated(self, db, worker_id):
+        q.enqueue(db, "test.job", {})
+        db.commit()
+        job = q.claim(db, worker_id)[0]
+        db.commit()
+
+        q.fail(db, job.id, "x" * 50_000)
+        db.commit()
+        assert len(db.get(Job, job.id).last_error) == 4000
+
+    def test_backoff_grows_and_is_capped(self):
+        early = [q.backoff_delay(1).total_seconds() for _ in range(50)]
+        late = [q.backoff_delay(10).total_seconds() for _ in range(50)]
+        assert max(early) < min(late), "backoff must increase with attempts"
+        assert max(late) <= q.BACKOFF_MAX_SECONDS
+        # Jitter must actually vary, or retries synchronise and re-trip limits.
+        assert len(set(round(x) for x in late)) > 1
+
+
+class TestLeaseReaping:
+    def test_expired_lease_returns_the_job_to_the_queue(self, db, worker_id):
+        """Simulates an OOM-killed worker: the job must not be stuck forever."""
+        from datetime import datetime, timezone
+
+        q.enqueue(db, "test.job", {})
+        db.commit()
+        job = q.claim(db, worker_id)[0]
+        db.commit()
+
+        db.execute(
+            Job.__table__.update()
+            .where(Job.__table__.c.id == job.id)
+            .values(lease_expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+        )
+        db.commit()
+
+        assert q.reap_expired_leases(db) == 1
+        db.commit()
+
+        reclaimed = db.get(Job, job.id)
+        assert reclaimed.status == JobStatus.PENDING
+        assert reclaimed.locked_by is None
+        assert "lease expired" in reclaimed.last_error
+
+    def test_live_lease_is_not_reaped(self, db, worker_id):
+        q.enqueue(db, "test.job", {})
+        db.commit()
+        q.claim(db, worker_id)
+        db.commit()
+        assert q.reap_expired_leases(db) == 0
+
+
+class TestOperations:
+    def test_queue_stats_reports_depth_per_type(self, db, worker_id):
+        q.enqueue(db, "type.a", {})
+        q.enqueue(db, "type.a", {})
+        q.enqueue(db, "type.b", {})
+        db.commit()
+        q.claim(db, worker_id, job_types=["type.b"])
+        db.commit()
+
+        stats = {s["job_type"]: s for s in q.queue_stats(db)}
+        assert stats["type.a"]["pending"] == 2
+        assert stats["type.b"]["running"] == 1
+        assert stats["type.a"]["oldest_pending_age_seconds"] is not None
+
+    def test_cancel_pending(self, db):
+        q.enqueue(db, "type.a", {})
+        q.enqueue(db, "type.a", {})
+        q.enqueue(db, "type.b", {})
+        db.commit()
+
+        assert q.cancel_pending(db, "type.a") == 2
+        db.commit()
+        assert _pending_count(db) == 1
+
+    def test_purge_keeps_dead_jobs(self, db, worker_id):
+        """Dead jobs are the record of what went wrong; purging them loses it."""
+        from datetime import datetime, timezone
+
+        q.enqueue(db, "ok.job", {})
+        q.enqueue(db, "bad.job", {}, max_attempts=1)
+        db.commit()
+
+        for job in q.claim(db, worker_id, limit=2):
+            if job.job_type == "ok.job":
+                q.complete(db, job.id)
+            else:
+                q.fail(db, job.id, "boom")
+        db.commit()
+
+        old = datetime.now(timezone.utc) - timedelta(days=30)
+        db.execute(Job.__table__.update().values(finished_at=old))
+        db.commit()
+
+        assert q.purge_finished(db, timedelta(days=7)) == 1
+        db.commit()
+        remaining = db.execute(select(Job)).scalars().all()
+        assert len(remaining) == 1 and remaining[0].status == JobStatus.DEAD
