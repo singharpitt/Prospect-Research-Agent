@@ -109,7 +109,7 @@ export default function Dashboard() {
         >
           <Section title="Pipeline">
             {data.queue.length === 0 ? (
-              <div style={{ color: "var(--text-faint)", fontSize: 12 }}>
+              <div style={{ color: "var(--text-faint)", fontSize: 'var(--fs-small)' }}>
                 Queue is empty. Start a run from{" "}
                 <Link to="/sources">Sources</Link>.
               </div>
@@ -152,7 +152,7 @@ export default function Dashboard() {
                 </tbody>
               </table>
             )}
-            <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 6 }}>
+            <div style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)", marginTop: 6 }}>
               {num(backlog)} job(s) queued.
             </div>
           </Section>

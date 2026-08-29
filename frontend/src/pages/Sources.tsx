@@ -86,7 +86,7 @@ export default function Sources() {
               <tr key={s.key}>
                 <td>
                   <strong>{s.name}</strong>
-                  <div className="mono" style={{ fontSize: 11, color: "var(--text-faint)" }}>
+                  <div className="mono" style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)" }}>
                     {s.key}
                   </div>
                 </td>

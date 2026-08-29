@@ -66,7 +66,7 @@ export default function OrganizationDetail() {
         <div className="crumb">
           <Link to="/prospects">Prospects</Link> /
         </div>
-        <h2 style={{ margin: "0 0 4px", fontSize: 20, letterSpacing: "-0.02em" }}>
+        <h2 style={{ margin: "0 0 4px", fontSize: 'calc(var(--fs-stat) - 2px)', letterSpacing: "-0.02em" }}>
           {o.canonical_name}
         </h2>
         <div
@@ -139,7 +139,7 @@ export default function OrganizationDetail() {
 
           {o.names.length > 1 ? (
             <div style={{ marginTop: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 4 }}>
+              <div style={{ fontSize: 'var(--fs-small)', color: "var(--text-muted)", marginBottom: 4 }}>
                 Also known as
               </div>
               {o.names
@@ -147,7 +147,7 @@ export default function OrganizationDetail() {
                 .map((n) => (
                   <span key={n.name} style={{ marginRight: 8 }}>
                     {n.name}{" "}
-                    <span style={{ color: "var(--text-faint)", fontSize: 11 }}>
+                    <span style={{ color: "var(--text-faint)", fontSize: 'var(--fs-small)' }}>
                       ({n.name_type})
                     </span>
                   </span>
@@ -181,7 +181,7 @@ export default function OrganizationDetail() {
                       {d.is_primary ? <strong>{d.hostname}</strong> : d.hostname}
                       {d.is_primary ? (
                         <span
-                          style={{ color: "var(--accent)", fontSize: 11, marginLeft: 6 }}
+                          style={{ color: "var(--accent)", fontSize: 'var(--fs-small)', marginLeft: 6 }}
                         >
                           primary
                         </span>
@@ -242,14 +242,14 @@ export default function OrganizationDetail() {
               <div key={s.id} className={`evidence${s.is_active ? "" : " superseded"}`}>
                 <div className="head">
                   <span className="attr">{s.signal_type}</span>
-                  <span style={{ color: "var(--text-faint)", fontSize: 11 }}>
+                  <span style={{ color: "var(--text-faint)", fontSize: 'var(--fs-small)' }}>
                     strength {s.strength.toFixed(2)}
                   </span>
                   {!s.is_active ? (
-                    <span style={{ color: "var(--warn)", fontSize: 11 }}>expired</span>
+                    <span style={{ color: "var(--warn)", fontSize: 'var(--fs-small)' }}>expired</span>
                   ) : null}
                 </div>
-                <div style={{ fontSize: 12 }}>{s.value_text}</div>
+                <div style={{ fontSize: 'var(--fs-small)' }}>{s.value_text}</div>
                 <div className="prov">
                   <span title={absolute(s.observed_at)}>
                     observed {ago(s.observed_at)}
@@ -303,7 +303,7 @@ export default function OrganizationDetail() {
             </div>
           )}
           {o.icp_evaluated_at ? (
-            <div style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 6 }}>
+            <div style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)", marginTop: 6 }}>
               Profile <code className="mono">{o.icp_profile_key}</code>, evaluated{" "}
               {ago(o.icp_evaluated_at)}
             </div>
@@ -336,7 +336,7 @@ export default function OrganizationDetail() {
             <Empty>No evidence recorded.</Empty>
           ) : (
             <>
-              <div style={{ fontSize: 11, color: "var(--text-faint)", marginBottom: 6 }}>
+              <div style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)", marginBottom: 6 }}>
                 {num(evidence.data.total)} observation
                 {evidence.data.total === 1 ? "" : "s"}
               </div>
@@ -346,7 +346,7 @@ export default function OrganizationDetail() {
                     <span className="attr">{e.attribute}</span>
                     <VerificationPill state={e.verification_state} />
                     {!e.is_current ? (
-                      <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
+                      <span style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)" }}>
                         superseded
                       </span>
                     ) : null}
@@ -376,7 +376,7 @@ export default function OrganizationDetail() {
                   {e.extraction_locator ? (
                     <div
                       className="mono"
-                      style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 3 }}
+                      style={{ fontSize: 'var(--fs-small)', color: "var(--text-faint)", marginTop: 3 }}
                     >
                       {e.extraction_locator}
                     </div>
@@ -387,7 +387,7 @@ export default function OrganizationDetail() {
                         href={e.source_url}
                         target="_blank"
                         rel="noreferrer noopener"
-                        style={{ fontSize: 11 }}
+                        style={{ fontSize: 'var(--fs-small)' }}
                       >
                         {e.source_url.slice(0, 70)} ↗
                       </a>

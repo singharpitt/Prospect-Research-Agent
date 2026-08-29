@@ -127,7 +127,7 @@ export default function Prospects() {
         </a>
 
         <div style={{ flex: 1 }} />
-        <span className="meta" style={{ color: "var(--text-faint)", fontSize: 12 }}>
+        <span className="meta" style={{ color: "var(--text-faint)", fontSize: 'var(--fs-small)' }}>
           {isFetching ? "updating… · " : ""}
           {num(total)} {total === 1 ? "record" : "records"}
         </span>
@@ -225,7 +225,7 @@ export default function Prospects() {
               <button disabled={page <= 0} onClick={() => update({ page: String(page - 1) })}>
                 ← Previous
               </button>
-              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              <span style={{ fontSize: 'var(--fs-small)', color: "var(--text-muted)" }}>
                 Page {page + 1} of {lastPage + 1}
               </span>
               <button

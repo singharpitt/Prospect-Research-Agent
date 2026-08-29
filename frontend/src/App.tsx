@@ -19,9 +19,39 @@ const TITLES: Record<string, string> = {
   "/quality": "Data quality",
 };
 
+type Density = "comfortable" | "compact";
+
+/**
+ * Density is a per-viewer preference, so it lives in localStorage rather than
+ * on the server. Every access is guarded: a private window or a browser with
+ * site data blocked throws on read, and the interface must still render.
+ */
+function useDensity(): [Density, (next: Density) => void] {
+  const [density, setDensity] = useState<Density>(() => {
+    try {
+      const stored = localStorage.getItem("pra.density");
+      return stored === "compact" ? "compact" : "comfortable";
+    } catch {
+      return "comfortable";
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-density", density);
+    try {
+      localStorage.setItem("pra.density", density);
+    } catch {
+      /* preference simply does not persist; not worth surfacing */
+    }
+  }, [density]);
+
+  return [density, setDensity];
+}
+
 export default function App() {
   const location = useLocation();
   const [navOpen, setNavOpen] = useState(false);
+  const [density, setDensity] = useDensity();
 
   // Close the mobile drawer on navigation; leaving it open over the new page
   // is the classic small-screen annoyance.
@@ -85,7 +115,6 @@ export default function App() {
             className="nav-toggle"
             onClick={() => setNavOpen((v) => !v)}
             aria-label="Toggle navigation"
-            style={{ display: "none" }}
           >
             ☰
           </button>
@@ -94,6 +123,23 @@ export default function App() {
           <div className="meta">
             {queueDepth > 0 ? `${num(queueDepth)} jobs in flight · ` : ""}
             {problems > 0 ? `${num(problems)} needing attention` : "no alerts"}
+          </div>
+          <div className="density">
+            <span>Density</span>
+            <div className="seg" role="group" aria-label="Row density">
+              <button
+                aria-pressed={density === "comfortable"}
+                onClick={() => setDensity("comfortable")}
+              >
+                Comfortable
+              </button>
+              <button
+                aria-pressed={density === "compact"}
+                onClick={() => setDensity("compact")}
+              >
+                Compact
+              </button>
+            </div>
           </div>
         </header>
 

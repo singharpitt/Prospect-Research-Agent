@@ -32,7 +32,7 @@ export default function DataQuality() {
   return (
     <div className="pad">
       <Section title={`Merge review queue (${data.length})`}>
-        <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 0 }}>
+        <p style={{ fontSize: 'var(--fs-small)', color: "var(--text-muted)", marginTop: 0 }}>
           Pairs that scored too high to ignore and too low to merge
           automatically. Nothing here has been merged — each pair exists as two
           separate organizations until someone decides otherwise.
@@ -60,7 +60,7 @@ export default function DataQuality() {
                     style={{
                       fontVariantNumeric: "tabular-nums",
                       color: "var(--text-muted)",
-                      fontSize: 12,
+                      fontSize: 'var(--fs-small)',
                     }}
                   >
                     score {review.score.toFixed(3)}
@@ -79,7 +79,7 @@ export default function DataQuality() {
                 ) : null}
 
                 {vetoes.length > 0 ? (
-                  <div style={{ fontSize: 12, color: "var(--bad)", marginBottom: 4 }}>
+                  <div style={{ fontSize: 'var(--fs-small)', color: "var(--bad)", marginBottom: 4 }}>
                     {vetoes.map((veto) => (
                       <div key={veto}>veto · {veto}</div>
                     ))}
