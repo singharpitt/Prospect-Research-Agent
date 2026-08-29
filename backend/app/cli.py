@@ -57,6 +57,22 @@ DEFAULT_SOURCES = [
         ),
         "config": {"board_tokens": GREENHOUSE_SEED_TOKENS},
     },
+    {
+        "key": "company_site",
+        "name": "Company website",
+        "kind": SourceKind.WEB_CRAWL,
+        "adapter": "web.company_site",
+        "base_url": None,
+        # The company describing itself on its own site: authoritative for who
+        # works there and what they do, but self-reported, so below a registry
+        # and above a third-party directory.
+        "trust_score": 0.85,
+        "trust_rationale": (
+            "First-party and current. Authoritative for leadership and contact "
+            "details; self-reported, so not authoritative for legal identity."
+        ),
+        "config": {},
+    },
 ]
 
 

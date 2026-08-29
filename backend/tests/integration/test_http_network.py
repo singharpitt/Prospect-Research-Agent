@@ -45,9 +45,19 @@ def test_robots_is_fetched_and_cached(db):
     assert host.total_requests >= 1
 
 
-def test_politeness_delay_is_actually_applied(db):
+def test_politeness_delay_is_actually_applied(db, monkeypatch):
     """Two requests to one host must be separated by the configured interval."""
     import time
+
+    from app.config import get_settings
+    from app.models.ops import HostHealth as _HostHealth
+
+    # Assert against a realistic production interval, not the shortened one the
+    # rest of the suite runs with.
+    settings = get_settings()
+    monkeypatch.setattr(settings, "crawl_per_host_min_interval_ms", 1500, raising=False)
+    db.execute(_HostHealth.__table__.delete())
+    db.commit()
 
     fetch(db, "https://example.com/", check_robots=False)
     started = time.monotonic()

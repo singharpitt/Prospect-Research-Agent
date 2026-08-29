@@ -71,7 +71,20 @@ JOBS = {
 COMPANY_HTML = (
     "<html><head><title>Northwind Analytics — Data tooling for teams</title></head>"
     "<body><h1>Northwind Analytics</h1>"
+    '<nav><a href="/team">Our team</a></nav>'
     + "<p>We build analytics infrastructure for modern data teams.</p>" * 40
+    + "</body></html>"
+)
+
+TEAM_HTML = (
+    "<html><head><title>Team — Northwind Analytics</title></head><body>"
+    "<h1>Northwind Analytics team</h1>"
+    '<div class="m"><h3>Ada Okonkwo</h3><p>Co-Founder &amp; CEO</p>'
+    '<a href="mailto:ada.okonkwo@northwind-analytics.com">Email</a></div>'
+    '<div class="m"><h3>Bruno Keller</h3><p>Chief Technology Officer</p>'
+    '<a href="mailto:bruno.keller@northwind-analytics.com">Email</a></div>'
+    '<div class="m"><h3>Dmitri Volkov</h3><p>Senior Data Engineer</p></div>'
+    + "<p>Northwind Analytics builds data tooling.</p>" * 20
     + "</body></html>"
 )
 
@@ -136,6 +149,11 @@ def internet():
                 200, text=COMPANY_HTML, headers={"content-type": "text/html"}
             )
         )
+        route("northwind-analytics.com", "/team").mock(
+            return_value=httpx.Response(
+                200, text=TEAM_HTML, headers={"content-type": "text/html"}
+            )
+        )
         yield
 
 
@@ -181,12 +199,14 @@ class TestFullSlice:
         executed = drain(db)
         job_types = [r["job_type"] for r in executed]
 
-        # The pipeline drove itself: discovery enqueued verification for each
-        # plausible domain candidate, and verification enqueued scoring.
-        # Nothing here was scheduled by the test.
+        # The pipeline drove itself all the way from a source key to a
+        # contactable buyer. Every stage after the first was enqueued by the
+        # stage before it; nothing here was scheduled by the test.
         assert job_types[0] == "source.discover"
         assert job_types.count("domain.verify") >= 1
-        assert job_types[-1] == "org.score_icp"
+        assert "org.score_icp" in job_types
+        assert "buyer.discover" in job_types
+        assert job_types.index("org.score_icp") < job_types.index("buyer.discover")
 
         organization = db.execute(select(Organization)).scalars().one()
 
@@ -210,7 +230,6 @@ class TestFullSlice:
         assert primary.confidence >= 0.9
 
         # --- ICP ---
-        assert organization.status == OrgStatus.QUALIFIED
         assert organization.icp_score > 0
         assert organization.icp_reasons["gates"]["domain"] == "passed"
         assert organization.priority_score > 0
@@ -220,6 +239,22 @@ class TestFullSlice:
         signal = db.execute(select(Signal)).scalars().one()
         assert signal.signal_type == "hiring"
         assert signal.decays_at is not None
+
+        # --- Buyers: the point of the whole pipeline ---
+        from app.models.base import BuyerTier
+        from app.models.person import Person
+
+        buyers = {
+            p.full_name: p for p in db.execute(select(Person)).scalars().all()
+        }
+        assert "Ada Okonkwo" in buyers
+        assert buyers["Ada Okonkwo"].buyer_tier == BuyerTier.TIER_1
+        assert "Bruno Keller" in buyers
+        # The engineer on the same page is not a buyer.
+        assert "Dmitri Volkov" not in buyers
+
+        # Having someone to contact is what promotes a record to active.
+        assert organization.status == OrgStatus.ACTIVE
 
     def test_every_stored_fact_has_provenance(self, db, source, internet):
         enqueue(db, "source.discover", {"source_id": str(source.id)})

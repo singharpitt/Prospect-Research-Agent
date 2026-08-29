@@ -20,6 +20,38 @@ const TITLES: Record<string, string> = {
 };
 
 type Density = "comfortable" | "compact";
+type Theme = "system" | "light" | "dark";
+
+/**
+ * Theme has three states, not two. "System" follows the OS and stamps no
+ * attribute, letting the prefers-color-scheme rules apply; an explicit choice
+ * stamps data-theme and wins in both directions. Without the third state a
+ * user whose OS is dark cannot express "light here, please" without their
+ * choice silently reverting.
+ */
+function useTheme(): [Theme, (next: Theme) => void] {
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      const stored = localStorage.getItem("pra.theme");
+      return stored === "light" || stored === "dark" ? stored : "system";
+    } catch {
+      return "system";
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === "system") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem("pra.theme", theme);
+    } catch {
+      /* preference simply does not persist */
+    }
+  }, [theme]);
+
+  return [theme, setTheme];
+}
 
 /**
  * Density is a per-viewer preference, so it lives in localStorage rather than
@@ -52,6 +84,7 @@ export default function App() {
   const location = useLocation();
   const [navOpen, setNavOpen] = useState(false);
   const [density, setDensity] = useDensity();
+  const [theme, setTheme] = useTheme();
 
   // Close the mobile drawer on navigation; leaving it open over the new page
   // is the classic small-screen annoyance.
@@ -125,19 +158,44 @@ export default function App() {
             {problems > 0 ? `${num(problems)} needing attention` : "no alerts"}
           </div>
           <div className="density">
-            <span>Density</span>
             <div className="seg" role="group" aria-label="Row density">
               <button
                 aria-pressed={density === "comfortable"}
                 onClick={() => setDensity("comfortable")}
+                title="Larger rows, easier to read"
               >
                 Comfortable
               </button>
               <button
                 aria-pressed={density === "compact"}
                 onClick={() => setDensity("compact")}
+                title="Smaller rows, more of them on screen"
               >
                 Compact
+              </button>
+            </div>
+
+            <div className="seg" role="group" aria-label="Colour theme">
+              <button
+                aria-pressed={theme === "light"}
+                onClick={() => setTheme("light")}
+                title="Always light"
+              >
+                Light
+              </button>
+              <button
+                aria-pressed={theme === "dark"}
+                onClick={() => setTheme("dark")}
+                title="Always dark"
+              >
+                Dark
+              </button>
+              <button
+                aria-pressed={theme === "system"}
+                onClick={() => setTheme("system")}
+                title="Follow the operating system setting"
+              >
+                Auto
               </button>
             </div>
           </div>

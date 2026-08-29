@@ -23,6 +23,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 TEST_DB_NAME = os.environ.get("TEST_POSTGRES_DB", "pra_test")
 
+# Politeness delays are real sleeps. The delay *mechanism* is tested explicitly
+# in test_http_fetcher; every other test would just be paying 1.5 s per request
+# to re-observe it, so the interval is shortened here rather than disabled —
+# leaving it non-zero keeps the reserve/wait path genuinely exercised.
+os.environ.setdefault("CRAWL_PER_HOST_MIN_INTERVAL_MS", "20")
+
 
 def _admin_url() -> str:
     from app.config import get_settings

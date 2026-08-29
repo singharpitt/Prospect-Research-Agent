@@ -1,0 +1,512 @@
+"""Extracting buyers from a company's own web pages.
+
+For an ICP capped at 200 employees this is the highest-value buyer source
+there is: small companies almost always publish their founders and leadership,
+and it costs one or two page fetches per organization.
+
+**The extraction is anchored on titles, not on names.** Scanning a page for
+things that look like personal names is a false-positive machine — product
+names, testimonial authors, city names and navigation labels all pass any
+reasonable name heuristic. Anchoring on a title that already classifies as
+buying authority inverts the problem: the platform only wants those people
+anyway, so starting from the title makes precision the default and recall the
+thing to work on.
+
+Three strategies, in descending order of confidence:
+
+1. **JSON-LD** ``Person`` entities with a ``jobTitle``. Structured, published
+   by the company, unambiguous.
+2. **DOM proximity.** A short element whose text classifies as a buyer title,
+   paired with a name found in the nearest sensible relation — a heading in
+   the same card, a sibling, or the parent's other text.
+3. **Inline text patterns.** "Jane Smith, Chief Technology Officer" in prose.
+
+Anything the name validator rejects is dropped rather than guessed at.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+from selectolax.parser import HTMLParser, Node
+
+from app.core.buyer import BuyerCandidate, classify_title, normalize_title
+from app.core.geography import CITY_COUNTRY
+from app.core.normalize import normalize_person_name
+
+EXTRACTOR_VERSION = "1"
+
+# Tokens that appear inside something shaped like a name but are not one.
+_NON_NAME_TOKENS = frozenset(
+    {
+        "inc", "ltd", "llc", "gmbh", "team", "about", "careers", "contact",
+        "home", "blog", "news", "press", "login", "sign", "menu", "search",
+        "privacy", "cookie", "terms", "policy", "read", "more", "learn",
+        "company", "our", "the", "and", "meet", "join", "view", "all",
+        "leadership", "management", "board", "advisors", "investors",
+        "linkedin", "twitter", "email", "phone", "download", "subscribe",
+    }
+)
+
+# Particles that legitimately appear lowercase inside a surname.
+_NAME_PARTICLES = frozenset(
+    {"van", "von", "de", "del", "della", "der", "den", "di", "da", "du",
+     "la", "le", "el", "al", "bin", "ibn", "mac", "mc", "o", "st"}
+)
+
+# Allows an uppercase letter after a hyphen or apostrophe, so "Mary-Jane"
+# and "O'Brien" are names rather than rejections.
+_NAME_TOKEN_RE = re.compile(r"^[A-ZÀ-Þ][a-zà-ÿA-ZÀ-Þ'’\-]{1,19}$")
+_INITIAL_RE = re.compile(r"^[A-Z]\.?$")
+
+# "Jane Smith, Chief Technology Officer" / "Jane Smith — Head of Sales"
+_INLINE_RE = re.compile(
+    r"(?P<name>(?:[A-ZÀ-Þ][a-zà-ÿ'’\-]{1,19}\s+){1,3}[A-ZÀ-Þ][a-zà-ÿ'’\-]{1,19})"
+    r"\s*[,–—|]\s*"
+    r"(?P<title>[A-Za-z][A-Za-z&/ .\-]{2,60})",
+)
+
+# Elements whose text is a plausible title: short, and not a paragraph.
+MAX_TITLE_TEXT = 90
+MAX_NAME_TEXT = 60
+
+# Link text and hrefs that suggest a page listing people.
+TEAM_PAGE_PATTERNS = [
+    r"/about-?us?/?$", r"/about/?$", r"/team/?$", r"/our-?team/?$",
+    r"/leadership/?$", r"/management/?$", r"/people/?$", r"/who-we-are/?$",
+    r"/company/?$", r"/founders?/?$", r"/executive", r"/meet-the-team",
+    r"/board/?$", r"/our-?story/?$",
+]
+_TEAM_PATH_RE = [re.compile(p, re.IGNORECASE) for p in TEAM_PAGE_PATTERNS]
+
+TEAM_LINK_TEXT = re.compile(
+    r"\b(about( us)?|our team|the team|team|leadership|management|our people|"
+    r"who we are|meet the team|founders?|executives?|board)\b",
+    re.IGNORECASE,
+)
+
+
+def looks_like_person_name(text: str | None) -> bool:
+    """Conservative check that a string is a personal name.
+
+    Rejects on doubt. A false positive here becomes a fabricated buyer with a
+    real title attached, which is worse than missing a real one.
+    """
+    if not text:
+        return False
+    candidate = text.strip().strip(",.–—|")
+    if not candidate or len(candidate) > MAX_NAME_TEXT:
+        return False
+    if any(ch.isdigit() for ch in candidate):
+        return False
+    if "@" in candidate or "://" in candidate:
+        return False
+
+    tokens = candidate.split()
+    if not 2 <= len(tokens) <= 4:
+        return False
+
+    # ALL CAPS is almost always a heading or a logo, not a name as written.
+    if candidate == candidate.upper() and len(candidate) > 5:
+        return False
+
+    lowered = {t.lower().strip(".") for t in tokens}
+    if lowered & _NON_NAME_TOKENS:
+        return False
+
+    # Place names are indistinguishable from personal names by shape, and an
+    # office page pairs a city with a title exactly the way a team page pairs a
+    # person with one. Reuse the geography gazetteer rather than keeping a
+    # second list that would drift from it.
+    if candidate.strip().lower() in CITY_COUNTRY:
+        return False
+
+    real_tokens = 0
+    for token in tokens:
+        stripped = token.strip(".,")
+        if stripped.lower() in _NAME_PARTICLES or _INITIAL_RE.match(stripped):
+            continue
+        if not _NAME_TOKEN_RE.match(stripped):
+            return False
+        if len(stripped) >= 3:
+            real_tokens += 1
+
+    # "Chief Executive Officer" satisfies every rule above — capitalised words,
+    # no digits, no stopwords — and would be extracted as a person standing
+    # next to their own title. A string that classifies as a title is a title.
+    if classify_title(candidate).is_buyer:
+        return False
+
+    # At least one substantial surname; initials may supply the rest, so
+    # "J. Smith" and "J. K. Rowling" both survive.
+    return real_tokens >= 1
+
+
+def _clean(text: str | None) -> str:
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+@dataclass
+class ExtractionStats:
+    """What the extractor saw, including what it deliberately did not keep.
+
+    Without these counts the evidence record cannot distinguish "this company
+    publishes no leadership" from "we found five people and none of them had
+    buying authority" — which are very different findings about the same page.
+    """
+
+    titles_seen: int = 0
+    buyer_titles: int = 0
+    non_buyer_titles: int = 0
+    people_named: int = 0
+
+
+def extract_people(html: str, *, source_url: str | None = None) -> list[BuyerCandidate]:
+    """Extract buyer candidates from a page."""
+    return extract_people_with_stats(html, source_url=source_url)[0]
+
+
+def extract_people_with_stats(
+    html: str, *, source_url: str | None = None
+) -> tuple[list[BuyerCandidate], ExtractionStats]:
+    """Extract buyer candidates and report what was filtered out.
+
+    Returns candidates in no particular order and with no policy applied —
+    selection and the size cap belong to the caller, which knows the company.
+    """
+    stats = ExtractionStats()
+    if not html:
+        return [], stats
+
+    try:
+        tree = HTMLParser(html)
+    except Exception:  # noqa: BLE001 - hostile input must degrade, not fail
+        return [], stats
+
+    candidates: dict[str, BuyerCandidate] = {}
+
+    for candidate in _from_json_ld(tree, source_url):
+        candidates.setdefault(_key(candidate), candidate)
+    for candidate in _from_dom(tree, source_url, stats):
+        candidates.setdefault(_key(candidate), candidate)
+    for candidate in _from_inline_text(tree, source_url):
+        candidates.setdefault(_key(candidate), candidate)
+
+    stats.buyer_titles = len(candidates)
+    stats.people_named = len(candidates)
+    return list(candidates.values()), stats
+
+
+def _key(candidate: BuyerCandidate) -> str:
+    return normalize_person_name(candidate.full_name)
+
+
+# --- Strategy 1: JSON-LD --------------------------------------------------
+
+
+def _from_json_ld(tree: HTMLParser, source_url: str | None) -> list[BuyerCandidate]:
+    found: list[BuyerCandidate] = []
+
+    for node in tree.css('script[type="application/ld+json"]'):
+        raw = node.text()
+        if not raw:
+            continue
+        try:
+            payload = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            continue
+
+        for entity in _walk_json(payload):
+            if not isinstance(entity, dict):
+                continue
+            if str(entity.get("@type", "")).lower() != "person":
+                continue
+
+            name = _clean(str(entity.get("name") or ""))
+            title = _clean(str(entity.get("jobTitle") or ""))
+            if not name or not title or not looks_like_person_name(name):
+                continue
+
+            classification = classify_title(title)
+            if not classification.is_buyer:
+                continue
+
+            found.append(
+                BuyerCandidate(
+                    full_name=name,
+                    title=title,
+                    classification=classification,
+                    # Published by the company in a machine-readable form; the
+                    # strongest signal available short of a registry filing.
+                    confidence=0.9,
+                    source_url=source_url,
+                    locator='script[type="application/ld+json"] $.jobTitle',
+                    context=f"{name} — {title}",
+                    linkedin_url=_linkedin_from(entity),
+                )
+            )
+
+    return found
+
+
+def _walk_json(node, depth: int = 0):
+    """Yield every dict in a JSON-LD document.
+
+    Depth-limited: JSON-LD can nest arbitrarily and this runs on untrusted
+    input, so a pathological document must not blow the stack.
+    """
+    if depth > 8:
+        return
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_json(value, depth + 1)
+    elif isinstance(node, list):
+        for item in node[:200]:
+            yield from _walk_json(item, depth + 1)
+
+
+def _linkedin_from(entity: dict) -> str | None:
+    same_as = entity.get("sameAs")
+    urls = same_as if isinstance(same_as, list) else [same_as] if same_as else []
+    for url in urls:
+        if isinstance(url, str) and "linkedin.com/in/" in url:
+            return url[:500]
+    return None
+
+
+# --- Strategy 2: DOM proximity -------------------------------------------
+
+# Elements that plausibly hold a person's name near a title.
+_NAME_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "span", "p", "div", "a")
+
+
+def _from_dom(
+    tree: HTMLParser, source_url: str | None, stats: ExtractionStats | None = None
+) -> list[BuyerCandidate]:
+    found: list[BuyerCandidate] = []
+
+    body = tree.body or tree.root
+    if body is None:
+        return found
+
+    for node in body.traverse(include_text=False):
+        text = _clean(node.text(deep=False))
+        if not text or len(text) > MAX_TITLE_TEXT:
+            continue
+
+        if len(text.split()) > 8:
+            # A title that is the whole of a long block is prose, not a label.
+            continue
+
+        classification = classify_title(text)
+        if not classification.is_buyer:
+            # Count only text that plausibly *is* a title of some kind, so the
+            # tally reflects people seen and passed over rather than every
+            # short string on the page.
+            if stats is not None and _looks_like_a_role_label(text, node):
+                stats.titles_seen += 1
+                stats.non_buyer_titles += 1
+            continue
+
+        if stats is not None:
+            stats.titles_seen += 1
+
+        name = _find_name_near(node)
+        if not name:
+            continue
+
+        # Deliberately no node-identity dedup here. selectolax hands out
+        # short-lived wrapper objects, so id() is recycled by the garbage
+        # collector mid-traversal and silently skipped real people. Dedup
+        # happens by person in extract_people, which is what we actually mean.
+        found.append(
+            BuyerCandidate(
+                full_name=name,
+                title=normalize_title(text),
+                classification=classification,
+                # A layout inference: correct on well-structured team pages,
+                # wrong on unusual ones, so it sits below JSON-LD.
+                confidence=0.65,
+                source_url=source_url,
+                locator=f"{node.tag} (DOM proximity)",
+                context=f"{name} — {text}",
+                linkedin_url=_linkedin_near(node),
+            )
+        )
+
+    return found
+
+
+def _looks_like_a_role_label(text: str, node: Node) -> bool:
+    """Is this short string plausibly somebody's job title?
+
+    Used only for counting. It requires a name nearby, which is what separates
+    "Senior Engineer" beside a person from an arbitrary two-word heading.
+    """
+    if not 1 <= len(text.split()) <= 8:
+        return False
+    return _find_name_near(node) is not None
+
+
+def _find_name_near(node: Node) -> str | None:
+    """Look for a person's name in the relations that a team card actually uses.
+
+    Order matters: the name is nearly always *before* the title in reading
+    order, and inside the same card.
+    """
+    # 1. Preceding siblings, nearest first.
+    sibling = node.prev
+    hops = 0
+    while sibling is not None and hops < 4:
+        if sibling.tag != "-text":
+            text = _clean(sibling.text(deep=True))
+            if looks_like_person_name(text):
+                return text
+            hops += 1
+        sibling = sibling.prev
+
+    # 2. Other children of the parent card.
+    parent = node.parent
+    if parent is not None:
+        for child in parent.iter(include_text=False):
+            if child is node:
+                continue
+            if child.tag not in _NAME_TAGS:
+                continue
+            text = _clean(child.text(deep=False))
+            if looks_like_person_name(text):
+                return text
+
+    # 3. The grandparent card's heading, for layouts that wrap each field.
+    grandparent = parent.parent if parent is not None else None
+    if grandparent is not None:
+        for child in grandparent.traverse(include_text=False):
+            if child.tag not in ("h1", "h2", "h3", "h4", "h5", "h6", "strong"):
+                continue
+            text = _clean(child.text(deep=False))
+            if looks_like_person_name(text):
+                return text
+
+    # 4. Following sibling, for the minority of layouts that put the title first.
+    following = node.next
+    hops = 0
+    while following is not None and hops < 2:
+        if following.tag != "-text":
+            text = _clean(following.text(deep=True))
+            if looks_like_person_name(text):
+                return text
+            hops += 1
+        following = following.next
+
+    return None
+
+
+def _linkedin_near(node: Node) -> str | None:
+    parent = node.parent
+    container = parent.parent if parent is not None else parent
+    if container is None:
+        return None
+    for anchor in container.css("a"):
+        href = anchor.attributes.get("href") or ""
+        if "linkedin.com/in/" in href:
+            return href[:500]
+    return None
+
+
+# --- Strategy 3: inline prose --------------------------------------------
+
+
+def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCandidate]:
+    found: list[BuyerCandidate] = []
+
+    body = tree.body or tree.root
+    if body is None:
+        return found
+
+    text = _clean(body.text(deep=True))[:200_000]
+
+    for match in _INLINE_RE.finditer(text):
+        name = _clean(match.group("name"))
+        title = _clean(match.group("title"))
+        if not looks_like_person_name(name):
+            continue
+
+        classification = classify_title(title)
+        if not classification.is_buyer:
+            continue
+
+        start = max(0, match.start() - 60)
+        found.append(
+            BuyerCandidate(
+                full_name=name,
+                title=normalize_title(title),
+                classification=classification,
+                # Prose is the weakest signal: the pattern also matches
+                # testimonials and press quotes about people at other companies.
+                confidence=0.4,
+                source_url=source_url,
+                locator="inline text pattern",
+                context=text[start : match.end() + 40],
+            )
+        )
+
+    return found
+
+
+# --- Finding the page in the first place ---------------------------------
+
+
+def find_team_page_urls(html: str, base_url: str, *, limit: int = 4) -> list[str]:
+    """Rank links on a homepage by how likely they are to list people.
+
+    Path matches are trusted above link text because navigation labels are
+    translated and stylised while URL paths are conventional.
+    """
+    from urllib.parse import urljoin, urlsplit
+
+    if not html:
+        return []
+    try:
+        tree = HTMLParser(html)
+    except Exception:  # noqa: BLE001
+        return []
+
+    base_host = urlsplit(base_url).hostname or ""
+    scored: dict[str, float] = {}
+
+    for anchor in tree.css("a"):
+        href = anchor.attributes.get("href") or ""
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+
+        absolute = urljoin(base_url, href)
+        parts = urlsplit(absolute)
+        if parts.scheme not in ("http", "https"):
+            continue
+        # Stay on the company's own site; an off-site "team" link is someone
+        # else's team.
+        if (parts.hostname or "").removeprefix("www.") != base_host.removeprefix("www."):
+            continue
+
+        path = parts.path or "/"
+        if len(path) > 120:
+            continue
+
+        score = 0.0
+        if any(pattern.search(path) for pattern in _TEAM_PATH_RE):
+            score += 1.0
+        if TEAM_LINK_TEXT.search(_clean(anchor.text(deep=True))):
+            score += 0.4
+        # A shallow path is more likely to be the real section page.
+        depth = len([p for p in path.split("/") if p])
+        if score > 0 and depth <= 2:
+            score += 0.2
+
+        if score > 0:
+            url = parts._replace(query="", fragment="").geturl()
+            scored[url] = max(scored.get(url, 0.0), score)
+
+    return [url for url, _ in sorted(scored.items(), key=lambda kv: -kv[1])][:limit]

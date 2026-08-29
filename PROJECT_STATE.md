@@ -5,9 +5,8 @@
 > "Next action".
 
 **Last updated:** 2026-08-29
-**Phase:** 2 — Slice 1 in progress
-**Milestone:** M1 — Slice 1 (Source → discovery → organization → API → UI → tests)
-**Verification state:** ⬜ not yet verified
+**Phase:** 2 — Slice 2 (buyers and contact data)
+**Verification state:** ⬜ M1 and M2 not yet through the independent review gate
 
 ---
 
@@ -18,72 +17,91 @@
 | Repo | `git@github.com:singharpitt/Prospect-Research-Agent.git` |
 | Local checkout | `/home/arpit/Prospect-Research-Agent` |
 | Backend | Python 3.12 · FastAPI · SQLAlchemy 2 · Alembic (D-001) |
-| Frontend | React + Vite + TypeScript (not started) |
+| Frontend | React + Vite + TypeScript, dense operator UI |
 | Datastore | PostgreSQL 17, single instance (D-003) |
 | Queue | Postgres `SKIP LOCKED` (D-004) |
-| Runtime | Docker Compose; db on host port **5434** (D-002) |
-| ICP | Global — US, UK, FR, AU, CH, CA; chosen by scraping capacity |
+| Runtime | Docker Compose — db **5434**, api **8000**, ui **5173** |
+| ICP | Global (US, GB, FR, AU, CH, CA…), **≤200 employees** (D-011) |
 | Primary discovery | ATS/career boards (D-005) |
+| Buyer source | The company's own website (spec §24/§25) |
+
+### Run it
+
+```bash
+docker compose up -d                 # db, api, worker, ui
+docker compose run --rm api python -m app.cli seed
+docker compose run --rm api python -m app.cli run greenhouse
+docker compose run --rm api python -m app.cli stats
+```
+UI at http://localhost:5173 · API docs at http://localhost:8000/docs
 
 ---
 
 ## Completed
 
-- [x] Environment inspected — Ubuntu 26.04, Ryzen 7 4800HS (16 threads), 22 GiB RAM, 249 GB free
-- [x] Repo cloned; `.gitignore` + `.env.example`; `.env` generated and confirmed git-ignored
-- [x] Docker Compose stack (db / api / worker) with RAM+CPU limits per spec §7
-- [x] Backend image builds; all 25 dependencies import cleanly
-- [x] Data model — 21 tables covering organizations, evidence, buyers, ops
-- [x] Alembic wired; initial migration applied; `pg_trgm` + trigram indexes live
-- [x] `PROPOSED_FLOW.md`, `DECISIONS.md` (D-001…D-007)
+**Foundation**
+- [x] Containerised stack with memory/CPU limits; 21-table schema; Alembic
+- [x] Normalisation primitives, blocking keys, shared geography gazetteer
+- [x] PostgreSQL job queue — priority, leases, reaper, dedup
+- [x] SSRF-guarded, IP-pinned, rate-limited HTTP fetcher with robots + host health
+- [x] Evidence store (content-hash dedup) and trust-weighted attribute resolution
 
-- [x] Normalization primitives + blocking keys (304 tests)
-- [x] PostgreSQL job queue — priority, leases, reaper, dedup (20 tests)
-- [x] Safe HTTP client — SSRF guard, IP pinning, robots, per-host rate limits (76 tests)
-- [x] Evidence store + trust-weighted attribute resolution (23 tests)
-- [x] Source adapter framework + Greenhouse ATS adapter (verified live)
-- [x] Domain inference from posting content (D-010)
+**Slice 1 — discovery to qualified organization**
+- [x] Source adapter framework; Greenhouse ATS adapter (verified live)
+- [x] Domain inference from posting content, verification, name corroboration
+- [x] Conservative entity resolution with vetoes and reversible merges
+- [x] ICP scoring with the 200-employee ceiling
+- [x] Worker runner, pipeline handlers, REST API, CSV export
+- [x] Operator UI — prospects table, evidence detail, sources, crawl health, data quality
+
+**Slice 2 — buyers and contact data**
+- [x] Buyer taxonomy: tiers, functions, disqualifiers, registry-vs-website context
+- [x] Company-size buyer policy (spec §25)
+- [x] Team-page people extraction (JSON-LD, DOM proximity, inline prose)
+- [x] `buyer.discover` handler wired into the pipeline
+- [x] Free email waterfall — syntax, DNS, MX, role, disposable, catch-all
+- [x] Address-pattern inference from observed addresses, applied to known buyers
 
 ## In progress
 
-- [ ] **M1 / Slice 1** — entity resolution → ICP → API → UI
+- [ ] Live validation of buyer discovery against real company sites
 
 ## Not started
 
-- [ ] Entity resolution engine
-- [ ] Worker runner + pipeline handlers
-- [ ] ICP scoring engine
-- [ ] Buyer discovery (site team pages, Companies House officers, SEC EDGAR)
-- [ ] Email waterfall (syntax → DNS → MX → role → catch-all)
-- [ ] Freshness / dormancy / priority scheduler
-- [ ] REST API + export
-- [ ] Operator UI
-- [ ] Observability (metrics, health, dashboards)
-- [ ] Security review pass
+- [ ] Headcount extraction — the ICP's gating criterion is still inferred, not observed
+- [ ] SMB-focused discovery: ATS token discovery via Common Crawl / Certificate Transparency
+- [ ] UK Companies House officers adapter (free Tier-1 director data)
+- [ ] Freshness/dormancy tuning under real volume
 - [ ] Backup + verified restore
+- [ ] Security review pass
+- [ ] Performance/resource testing at volume
 - [ ] Final Opus review gate
 
 ## Active blockers
 
 None.
 
-## Known defects
+## Known defects / limitations
 
-None recorded yet.
+| Item | Impact | Plan |
+|---|---|---|
+| Headcount is inferred from open-role counts, not observed | The ICP's hard criterion is unverified; the proxy is weak both ways | Extract headcount from company site / registries (next) |
+| Seed board tokens are large, famous companies | 12 of 13 fail the ≤200 ceiling — correct, but the seed is unrepresentative | SMB-focused ATS token discovery |
+| Catch-all domains are not distinguished | Deliberate: no SMTP probing (spec §26, D-014 rationale) | Stays. Reported as `accept_all`, never as `deliverable` |
 
 ## Technical debt
 
-| Item | Why deferred | Trigger to fix |
+| Item | Why deferred | Trigger |
 |---|---|---|
-| Host runs two other Postgres containers (SkillForge, sehatcall) consuming RAM | Not this project's concern | If memory pressure appears during load tests |
+| Host runs two other Postgres containers (~RAM) | Not this project's | If load tests show memory pressure |
+| No browser rendering for JS-only sites | HTTP-first by design (spec §15) | Only if measured yield loss is material |
 
 ---
 
 ## Next action
 
-1. `app/core/resolution.py` — conservative entity resolution (blocking → score → merge)
-2. `app/core/icp.py` — configurable ICP scoring
-3. `app/workers/` — worker runner + pipeline handlers wiring the job types
-4. `app/api/` — organizations, prospects, evidence, health endpoints
-5. `frontend/` — operator UI, prospect table first
-6. Opus review gate for M1
+1. Live-run buyer discovery and fix what the real web exposes
+2. Headcount extraction (the ICP gating criterion)
+3. Companies House officers adapter — free Tier-1 buyers for UK
+4. Backup + verified restore
+5. Security and performance review, then the Opus gate

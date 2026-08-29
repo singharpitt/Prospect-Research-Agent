@@ -89,6 +89,13 @@
   --cell-pad:  10px;
 }
 
+/* Dark palette.
+   Declared twice on purpose. The media query covers the "system" setting,
+   guarded so an explicit light choice always wins over the OS preference; the
+   [data-theme="dark"] block covers an explicit dark choice, so the toggle
+   works in both directions regardless of what the OS says. Every colour has
+   its base definition on bare :root above, so nothing is defined only inside
+   one of these blocks. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --bg:            #0f1216;
@@ -116,6 +123,32 @@
     --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border);
   }
 }
+
+:root[data-theme="dark"] {
+    --bg:            #0f1216;
+    --bg-sunken:     #0b0e11;
+    --bg-raised:     #171b21;
+    --bg-hover:      #1c2128;
+    --bg-active:     #242b34;
+
+    --border:        #262c34;
+    --border-strong: #3a424d;
+
+    --text:          #e6e9ee;
+    --text-muted:    #9aa4b0;
+    --text-faint:    #6b7580;
+
+    --accent:        #58a6ff;
+    --accent-bg:     #172a45;
+
+    --ok:            #4ac26b;  --ok-bg:   #12261a;
+    --warn:          #d9a441;  --warn-bg: #2a2010;
+    --bad:           #f5786a;  --bad-bg:  #2c1614;
+    --info:          #8ba7d6;  --info-bg: #171f2e;
+
+    --tier-a: #4ac26b;  --tier-b: #6fa8dc;  --tier-c: #d9a441;  --tier-d: #6b7580;
+    --shadow-pop: 0 4px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--border);
+  }
 
 * { box-sizing: border-box; }
 

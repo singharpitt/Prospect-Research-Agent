@@ -175,7 +175,12 @@ class TestBlockHandling:
         ).scalar_one()
         assert host.consecutive_blocks == 1
         assert host.cooldown_until is not None
-        assert host.min_interval_ms > 1500, "politeness interval must increase after a block"
+
+        from app.config import get_settings
+
+        assert host.min_interval_ms > get_settings().crawl_per_host_min_interval_ms, (
+            "politeness interval must increase after a block"
+        )
 
     @respx.mock
     def test_403_is_treated_as_a_block(self, db, public_dns):

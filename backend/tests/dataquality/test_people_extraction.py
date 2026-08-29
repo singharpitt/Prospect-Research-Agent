@@ -1,0 +1,225 @@
+"""Extracting buyers from real-shaped team pages.
+
+The failure that matters is a *fabricated* buyer: a plausible name attached to
+a real title that belongs to no one. Roughly half of these assert that
+something is not extracted.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.core.buyer import policy_for_size, select_buyers
+from app.extraction.people import (
+    extract_people,
+    find_team_page_urls,
+    looks_like_person_name,
+)
+from app.models.base import BuyerTier
+
+# A conventional card grid, the most common team-page shape.
+CARD_GRID = """
+<html><body>
+  <nav><a href="/about">About</a><a href="/team">Our Team</a><a href="/blog">Blog</a></nav>
+  <h1>Meet the team</h1>
+  <div class="grid">
+    <div class="card">
+      <img src="/a.jpg" alt="">
+      <h3>Ada Okonkwo</h3>
+      <p class="role">Co-Founder &amp; CEO</p>
+      <a href="https://www.linkedin.com/in/adaokonkwo">LinkedIn</a>
+    </div>
+    <div class="card">
+      <img src="/b.jpg" alt="">
+      <h3>Bruno Keller</h3>
+      <p class="role">Chief Technology Officer</p>
+    </div>
+    <div class="card">
+      <h3>Carla Mendes</h3>
+      <p class="role">Head of Sales</p>
+    </div>
+    <div class="card">
+      <h3>Dmitri Volkov</h3>
+      <p class="role">Senior Software Engineer</p>
+    </div>
+    <div class="card">
+      <h3>Elena Rossi</h3>
+      <p class="role">Executive Assistant to the CEO</p>
+    </div>
+  </div>
+  <footer><p>Acme Ltd, New York</p></footer>
+</body></html>
+"""
+
+JSON_LD_PAGE = """
+<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Organization","name":"Acme",
+ "employee":[
+   {"@type":"Person","name":"Ada Okonkwo","jobTitle":"Chief Executive Officer",
+    "sameAs":["https://www.linkedin.com/in/adaokonkwo"]},
+   {"@type":"Person","name":"Dmitri Volkov","jobTitle":"Software Engineer"}
+ ]}
+</script>
+</head><body><h1>Acme</h1></body></html>
+"""
+
+INLINE_PROSE = """
+<html><body>
+<p>Acme was founded in 2019. Ada Okonkwo, Chief Executive Officer, leads the
+company alongside Bruno Keller, Chief Technology Officer. The office is in
+New York, New York.</p>
+</body></html>
+"""
+
+# The trap: a testimonial quoting someone at a *different* company.
+TESTIMONIAL_PAGE = """
+<html><body>
+  <h2>What our customers say</h2>
+  <blockquote>"Acme changed how we work."</blockquote>
+  <cite>Frank Miller, Chief Operating Officer, Globex Industries</cite>
+</body></html>
+"""
+
+
+class TestCardGrid:
+    def test_buyers_are_extracted_with_titles(self):
+        people = {p.full_name: p for p in extract_people(CARD_GRID)}
+        assert "Ada Okonkwo" in people
+        assert "Bruno Keller" in people
+        assert "Carla Mendes" in people
+
+    def test_tiers_are_assigned(self):
+        people = {p.full_name: p for p in extract_people(CARD_GRID)}
+        assert people["Ada Okonkwo"].classification.tier == BuyerTier.TIER_1
+        assert people["Bruno Keller"].classification.tier == BuyerTier.TIER_2
+        assert people["Carla Mendes"].classification.tier == BuyerTier.TIER_3
+
+    def test_individual_contributors_are_not_extracted(self):
+        """An engineer on the team page is not a buyer."""
+        names = {p.full_name for p in extract_people(CARD_GRID)}
+        assert "Dmitri Volkov" not in names
+
+    def test_an_assistant_is_not_promoted_by_proximity_to_the_ceo(self):
+        names = {p.full_name for p in extract_people(CARD_GRID)}
+        assert "Elena Rossi" not in names
+
+    def test_linkedin_is_captured_when_present(self):
+        people = {p.full_name: p for p in extract_people(CARD_GRID)}
+        assert "linkedin.com/in/adaokonkwo" in (people["Ada Okonkwo"].linkedin_url or "")
+
+    def test_nothing_from_the_navigation_or_footer_is_extracted(self):
+        names = {p.full_name for p in extract_people(CARD_GRID)}
+        assert not {"Our Team", "New York", "Acme Ltd"} & names
+
+
+class TestJsonLd:
+    def test_structured_people_are_extracted(self):
+        people = {p.full_name: p for p in extract_people(JSON_LD_PAGE)}
+        assert "Ada Okonkwo" in people
+        assert people["Ada Okonkwo"].classification.tier == BuyerTier.TIER_1
+
+    def test_structured_data_carries_the_highest_confidence(self):
+        """It is published by the company in machine-readable form."""
+        ada = next(p for p in extract_people(JSON_LD_PAGE) if p.full_name == "Ada Okonkwo")
+        card = next(p for p in extract_people(CARD_GRID) if p.full_name == "Ada Okonkwo")
+        assert ada.confidence > card.confidence
+
+    def test_non_buyers_in_structured_data_are_still_filtered(self):
+        names = {p.full_name for p in extract_people(JSON_LD_PAGE)}
+        assert "Dmitri Volkov" not in names
+
+    def test_malformed_json_ld_does_not_break_extraction(self):
+        html = '<html><script type="application/ld+json">{not json</script>' \
+               "<body><h3>Ada Okonkwo</h3><p>CEO</p></body></html>"
+        assert isinstance(extract_people(html), list)
+
+
+class TestInlineProse:
+    def test_names_and_titles_in_prose_are_found(self):
+        names = {p.full_name for p in extract_people(INLINE_PROSE)}
+        assert "Ada Okonkwo" in names
+        assert "Bruno Keller" in names
+
+    def test_prose_carries_the_lowest_confidence(self):
+        """The same pattern matches testimonials and press quotes."""
+        ada = next(p for p in extract_people(INLINE_PROSE) if p.full_name == "Ada Okonkwo")
+        assert ada.confidence < 0.5
+
+    def test_a_place_name_is_not_a_person(self):
+        names = {p.full_name for p in extract_people(INLINE_PROSE)}
+        assert "New York" not in names
+
+
+class TestFalsePositives:
+    def test_a_testimonial_is_extracted_only_at_low_confidence(self):
+        """Frank Miller is real but works elsewhere. The extractor cannot tell,
+        so the confidence must be low enough that the selector deprioritises
+        him behind anyone found on an actual team page."""
+        people = extract_people(TESTIMONIAL_PAGE)
+        for person in people:
+            assert person.confidence <= 0.65
+
+    def test_an_empty_page_yields_nothing(self):
+        assert extract_people("") == []
+        assert extract_people("<html><body></body></html>") == []
+
+    def test_hostile_markup_does_not_raise(self):
+        for html in ["<<<>>>", "<html", "<div" * 5000, "\x00\xff"]:
+            assert isinstance(extract_people(html), list)
+
+    def test_a_page_of_titles_with_no_names_yields_nothing(self):
+        html = "<html><body><ul><li>CEO</li><li>CTO</li><li>Head of Sales</li></ul></body></html>"
+        assert extract_people(html) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        ["Chief Executive Officer", "Managing Director", "Our Team", "Read More",
+         "ACME CORPORATION", "New York", "Contact Us"],
+    )
+    def test_the_name_validator_rejects_non_names(self, text):
+        assert looks_like_person_name(text) is False
+
+
+class TestTeamPageDiscovery:
+    HOMEPAGE = """
+    <html><body>
+      <a href="/about">About us</a>
+      <a href="/our-team">Our team</a>
+      <a href="/blog/post-1">A blog post</a>
+      <a href="https://linkedin.com/company/acme">LinkedIn</a>
+      <a href="https://competitor.example/team">Their team</a>
+      <a href="/careers">Careers</a>
+    </body></html>
+    """
+
+    def test_team_and_about_pages_are_found(self):
+        urls = find_team_page_urls(self.HOMEPAGE, "https://acme.com/")
+        assert "https://acme.com/our-team" in urls
+        assert "https://acme.com/about" in urls
+
+    def test_offsite_links_are_excluded(self):
+        """An off-site "team" link is somebody else's team."""
+        urls = find_team_page_urls(self.HOMEPAGE, "https://acme.com/")
+        assert not any("competitor.example" in u or "linkedin.com" in u for u in urls)
+
+    def test_unrelated_pages_are_excluded(self):
+        urls = find_team_page_urls(self.HOMEPAGE, "https://acme.com/")
+        assert not any("/blog/" in u for u in urls)
+
+    def test_the_result_is_bounded(self):
+        many = "".join(f'<a href="/team-{i}">Team {i}</a>' for i in range(50))
+        urls = find_team_page_urls(f"<html><body>{many}</body></html>", "https://acme.com/")
+        assert len(urls) <= 4
+
+
+class TestPolicyIntegration:
+    def test_a_tiny_company_keeps_only_the_founder(self):
+        kept, _ = select_buyers(extract_people(CARD_GRID), policy_for_size(6))
+        assert [p.full_name for p in kept] == ["Ada Okonkwo"]
+
+    def test_a_mid_sized_company_keeps_the_decision_unit(self):
+        kept, _ = select_buyers(extract_people(CARD_GRID), policy_for_size(120))
+        names = {p.full_name for p in kept}
+        assert {"Ada Okonkwo", "Bruno Keller"} <= names
+        assert "Dmitri Volkov" not in names

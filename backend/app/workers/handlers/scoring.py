@@ -14,6 +14,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.icp import get_profile, score_organization
+from app.jobq import enqueue
 from app.logging_setup import get_logger
 from app.models.base import OrgStatus
 from app.models.ops import Job
@@ -58,6 +59,18 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
         # stage's job to grant.
         organization.status = OrgStatus.QUALIFIED
         organization.priority_score = _priority(result.score, organization)
+
+    if result.passed and organization.status in (OrgStatus.QUALIFIED, OrgStatus.ACTIVE):
+        # Buyer discovery is the next stage and inherits this organization's
+        # priority, so the best-fitting companies get their decision makers
+        # found first (EDR-007).
+        enqueue(
+            session,
+            "buyer.discover",
+            {"organization_id": str(organization.id)},
+            priority=organization.priority_score,
+            dedup_key=f"buyer.discover:{organization.id}",
+        )
 
     refresh_days = REFRESH_DAYS_BY_TIER.get(result.tier, 60)
     organization.refresh_interval_days = refresh_days
