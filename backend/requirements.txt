@@ -10,7 +10,7 @@ psycopg[binary,pool]==3.2.4
 alembic==1.14.1
 
 # --- Acquisition ---
-httpx[http2]==0.28.1
+httpx[http2,brotli,zstd]==0.28.1
 tenacity==9.0.0
 
 # --- Extraction / parsing ---

@@ -151,3 +151,48 @@ guesswork.
 
 **Consequences.** Queries over live organizations must filter
 `status <> 'merged'`. Enforced in the repository layer, not left to callers.
+
+---
+
+## D-008 — Synchronous workers, not async
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Context.** The fetcher and workers could be written on `asyncio` with
+`httpx.AsyncClient` and an async database driver.
+
+**Decision.** Synchronous code throughout, with a bounded worker thread pool.
+
+**Reasoning.** Throughput here is bounded by *politeness*, not concurrency: at
+one request per host per 1.5 s, the 50k organizations/month target is roughly
+two jobs per second. Async would buy headroom this workload will never use,
+while making the parts that actually matter — transaction boundaries,
+idempotency, "did this evidence row and its follow-up job commit together?" —
+materially harder to reason about. Sync SQLAlchemy is also the mature path.
+
+**Consequences.** Concurrency comes from `WORKER_CONCURRENCY` threads and
+worker replicas. If measurement ever shows the thread pool is the bottleneck
+rather than politeness, revisit — the queue already supports many consumers.
+
+---
+
+## D-009 — Connections are pinned to a validated IP address
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Context.** Validating a URL and then letting the HTTP client re-resolve the
+hostname leaves a check-to-connect window in which a short-TTL DNS record can
+flip to 127.0.0.1 (DNS rebinding).
+
+**Decision.** `assert_safe_url` resolves the name, requires *every* returned
+address to be publicly routable, and returns one pinned IP. The fetcher
+connects to that IP while presenting the real hostname via the `Host` header
+and the `sni_hostname` extension, so TLS SNI and certificate verification still
+run against the true hostname.
+
+**Reasoning.** Without pinning the SSRF check is advisory. Requiring all
+resolved addresses to be public (rather than accepting the first safe one) is
+what closes the split-horizon variant.
+
+**Consequences.** Requests respx sees carry an IP in the URL, so tests match on
+the `Host` header — which incidentally asserts pinning is in effect. Verified
+against real TLS servers in `tests/integration/test_http_network.py`.
+
