@@ -45,7 +45,12 @@ _LEGAL_SUFFIXES: frozenset[str] = frozenset(
         # Anglosphere
         "inc", "incorporated", "corp", "corporation", "co", "company",
         "ltd", "limited", "llc", "lc", "llp", "lp", "plc", "pllc",
-        "holdings", "holding", "group", "intl", "international",
+        # NOTE: "holdings", "group", "international", "ventures" and similar are
+        # deliberately NOT here. They are not legal forms — they distinguish one
+        # legal entity from another in the same corporate family. Stripping them
+        # would normalise "Acme Holdings" and "Acme Ltd" to the same key and let
+        # a parent merge with its subsidiary, which is the single most damaging
+        # false merge this platform can make (spec §23).
         # UK / IE
         "cic", "cio", "ltd liability partnership",
         # Australia / NZ
