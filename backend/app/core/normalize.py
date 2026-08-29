@@ -24,7 +24,12 @@ import tldextract
 # A bundled snapshot of the Public Suffix List. suffix_list_urls=() disables
 # the network fetch entirely: the crawler must not depend on an outbound call
 # to normalise a hostname, and a silent fetch would be an unlogged egress.
-_tld_extract = tldextract.TLDExtract(suffix_list_urls=(), fallback_to_snapshot=True)
+# cache_dir=None keeps it from trying to write a cache it does not need — the
+# container filesystem is read-only for the app user, and the attempt logs a
+# misleading warning about refreshing the list over HTTP.
+_tld_extract = tldextract.TLDExtract(
+    suffix_list_urls=(), fallback_to_snapshot=True, cache_dir=None
+)
 
 
 # ---------------------------------------------------------------------------

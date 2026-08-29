@@ -196,3 +196,34 @@ what closes the split-horizon variant.
 the `Host` header — which incidentally asserts pinning is in effect. Verified
 against real TLS servers in `tests/integration/test_http_network.py`.
 
+---
+
+## D-010 — Domains are inferred from posting content, then verified
+**Date:** 2026-08-29 · **Status:** accepted
+
+**Context.** D-005 made ATS boards the primary discovery source, but the
+Greenhouse API returns no website field. Without a domain, a discovered
+organization cannot become a prospect.
+
+**Investigation.** Probing the live API showed that posting bodies routinely
+link to the company's own domain — candidate privacy notices, legal pages,
+product pages — alongside boilerplate links to compliance and ATS domains.
+
+**Decision.** Rank candidate domains by how many *distinct postings* link them,
+with a smaller bonus for resembling the company name, after filtering a
+blocklist of ATS, social, government and shared-hosting domains. The winner is
+proposed, not asserted; a later step verifies it over HTTP and only then does
+it become the organization's domain.
+
+**Reasoning.** Counting distinct documents rather than raw occurrences stops a
+single posting that links its privacy policy six times from outranking a domain
+that appears once in each of six postings. Name affinity is a tiebreaker rather
+than a requirement, because plenty of real companies have a domain that shares
+no letters with their legal name — making it a requirement would silently drop
+them.
+
+**Consequences.** Verified live: Figma resolves to `figma.com` at weight 1.0
+with `greenhouse.io` and `eeoc.gov` correctly excluded. Companies whose
+postings link nothing of their own stay domain-unresolved and are picked up
+later by certificate-transparency and Common Crawl sources rather than guessed.
+

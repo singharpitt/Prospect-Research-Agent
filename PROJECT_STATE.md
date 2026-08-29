@@ -5,7 +5,7 @@
 > "Next action".
 
 **Last updated:** 2026-08-29
-**Phase:** 1 — Foundation
+**Phase:** 2 — Slice 1 in progress
 **Milestone:** M1 — Slice 1 (Source → discovery → organization → API → UI → tests)
 **Verification state:** ⬜ not yet verified
 
@@ -37,16 +37,21 @@
 - [x] Alembic wired; initial migration applied; `pg_trgm` + trigram indexes live
 - [x] `PROPOSED_FLOW.md`, `DECISIONS.md` (D-001…D-007)
 
+- [x] Normalization primitives + blocking keys (304 tests)
+- [x] PostgreSQL job queue — priority, leases, reaper, dedup (20 tests)
+- [x] Safe HTTP client — SSRF guard, IP pinning, robots, per-host rate limits (76 tests)
+- [x] Evidence store + trust-weighted attribute resolution (23 tests)
+- [x] Source adapter framework + Greenhouse ATS adapter (verified live)
+- [x] Domain inference from posting content (D-010)
+
 ## In progress
 
-- [ ] **M1 / Slice 1** — Greenhouse ATS adapter → organization → API → UI → tests
+- [ ] **M1 / Slice 1** — entity resolution → ICP → API → UI
 
 ## Not started
 
-- [ ] Normalization + entity resolution engine
-- [ ] Safe HTTP client (SSRF guard, robots, per-host rate limit, host_health)
-- [ ] Evidence store (raw document write + hash + dedup)
-- [ ] Job queue implementation + worker runner
+- [ ] Entity resolution engine
+- [ ] Worker runner + pipeline handlers
 - [ ] ICP scoring engine
 - [ ] Buyer discovery (site team pages, Companies House officers, SEC EDGAR)
 - [ ] Email waterfall (syntax → DNS → MX → role → catch-all)
@@ -76,12 +81,9 @@ None recorded yet.
 
 ## Next action
 
-Implement Slice 1 in this order:
-1. `app/core/normalize.py` — name/domain/URL normalization + blocking keys
-2. `app/jobq/` — Postgres queue (enqueue, claim, complete, retry, reaper)
-3. `app/acquisition/http.py` — safe HTTP client with SSRF guard + host_health
-4. `app/sources/ats/greenhouse.py` — first discovery adapter
-5. `app/core/resolution.py` — conservative entity resolution
-6. `app/api/` — organizations + prospects endpoints
-7. `frontend/` — prospect table
-8. Tests at each step, then the Opus review gate
+1. `app/core/resolution.py` — conservative entity resolution (blocking → score → merge)
+2. `app/core/icp.py` — configurable ICP scoring
+3. `app/workers/` — worker runner + pipeline handlers wiring the job types
+4. `app/api/` — organizations, prospects, evidence, health endpoints
+5. `frontend/` — operator UI, prospect table first
+6. Opus review gate for M1
