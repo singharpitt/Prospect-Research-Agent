@@ -109,7 +109,7 @@ export default function ProspectDetail() {
         ) : null}
 
         <Section title="How to reach them">
-          {!p.emails.length && !p.phone ? (
+          {!p.emails.length && !p.phone && !p.booking_url ? (
             <Empty>
               No contact path found. This is a gap enrichment can close, not a
               judgement about the person.
@@ -151,6 +151,18 @@ export default function ProspectDetail() {
               ) : null}
               <dl className="kv">
                 {p.phone ? (<><dt>Phone</dt><dd><a href={safeTel(p.phone)} className="mono">{p.phone}</a></dd></>) : null}
+                {p.booking_url ? (
+                  <><dt>Scheduling link</dt>
+                    <dd>
+                      <a href={safeHref(p.booking_url)} target="_blank" rel="noreferrer noopener">
+                        {p.booking_url}
+                      </a>
+                      <div style={{ color: "var(--text-faint)", fontSize: "var(--fs-small)" }}>
+                        published by this person — a narrower channel than email,
+                        but one they chose
+                      </div>
+                    </dd></>
+                ) : null}
                 {p.linkedin_url ? (
                   <><dt>LinkedIn</dt>
                     <dd><a href={safeHref(p.linkedin_url)} target="_blank" rel="noreferrer noopener">{p.linkedin_url}</a></dd></>

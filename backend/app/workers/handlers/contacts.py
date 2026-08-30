@@ -88,6 +88,23 @@ def acquire_contact(session: Session, job: Job) -> dict[str, Any]:
         result = _acquire_for(session, person, source)
         summary["requests"] += result.requests_spent
 
+        if result.booking_urls and not person.booking_url:
+            person.booking_url = result.booking_urls[0][:2000]
+            ev.record(
+                session,
+                subject_type="person",
+                subject_id=person.id,
+                organization_id=person.organization_id,
+                attribute="person.booking_link",
+                value=person.booking_url,
+                value_json={"all_links": result.booking_urls},
+                source_id=source.id if source else None,
+                collector="contact.acquire",
+                collector_version=STRATEGY_VERSION,
+                confidence=0.8,
+                context_snippet="scheduling link published on this person's page",
+            )
+
         stored = _store(session, person, source, result)
         summary["stored"] += stored
         if stored and result.best:

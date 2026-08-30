@@ -159,6 +159,9 @@ class ProspectSummary(ORMModel):
     #: How the address was obtained — kept separate from whether it validates.
     email_acquisition: str | None = None
     phone: str | None = None
+    #: A scheduling link the person published — a real channel for buyers
+    #: whose companies publish no addresses at all.
+    booking_url: str | None = None
     icp_score: float | None = None
     status: str
     confidence: float

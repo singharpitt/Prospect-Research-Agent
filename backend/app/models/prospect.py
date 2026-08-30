@@ -100,6 +100,7 @@ class Prospect(Base, TimestampMixin):
     email_status: Mapped[str | None] = mapped_column(Str32, nullable=True, index=True)
     email_acquisition: Mapped[str | None] = mapped_column(Str32, nullable=True)
     phone: Mapped[str | None] = mapped_column(Str64, nullable=True)
+    booking_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     icp_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
     size_band: Mapped[str | None] = mapped_column(Str32, nullable=True, index=True)
 
@@ -133,7 +134,8 @@ class Prospect(Base, TimestampMixin):
         # An accepted prospect must be reachable. Enforced in the schema so no
         # code path can ship an unreachable one by accident.
         CheckConstraint(
-            "status <> 'accepted' OR email_id IS NOT NULL OR phone IS NOT NULL",
+            "status <> 'accepted' OR email_id IS NOT NULL OR phone IS NOT NULL "
+            "OR booking_url IS NOT NULL",
             name="accepted_prospect_is_reachable",
         ),
         Index("ix_prospects_ranking", "status", "confidence", "icp_score"),

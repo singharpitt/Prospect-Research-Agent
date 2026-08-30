@@ -122,6 +122,7 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
         getattr(email, "acquisition_method", None) or email.origin
     ) if email else None
     prospect.phone = person.phone or organization.phone
+    prospect.booking_url = person.booking_url
     prospect.icp_score = organization.icp_score
     prospect.size_band = size_band(organization.employee_count, candidate_open_roles(session, organization))
     prospect.origin_source_key = _origin_source(session, organization)
@@ -252,6 +253,7 @@ def _gather(session: Session, person: Person, organization: Organization) -> Pro
         email_confidence=email.confidence if email else 0.0,
         personal_phone=person.phone,
         organization_phone=organization.phone,
+        booking_url=person.booking_url,
         contact_evidence_count=1 if email else 0,
         target_functions=profile.target_functions,
         is_suppressed=suppressed is not None,

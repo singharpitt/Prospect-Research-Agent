@@ -57,6 +57,11 @@ class ContactGap(str, Enum):
     DOMAIN_ACCEPTS_NO_MAIL = "domain_accepts_no_mail"
     #: Contact acquisition never ran for this organization.
     NOT_ATTEMPTED = "not_attempted"
+    #: Every free strategy ran and found nothing. Terminal: the company does
+    #: not publish personal contact details, and no amount of re-running
+    #: changes that. Distinguishing this from "not tried" is what stops the
+    #: pipeline spending budget proving the same absence repeatedly.
+    NO_PUBLIC_CONTACT = "no_public_contact"
 
 
 #: How each gap should be worked. Kept beside the enum so a new gap cannot be
@@ -72,7 +77,11 @@ GAP_REMEDY: dict[ContactGap, str] = {
     ContactGap.ADDRESS_REJECTED: "investigate the rejection",
     ContactGap.DOMAIN_ACCEPTS_NO_MAIL: "no email is possible; seek another channel",
     ContactGap.NOT_ATTEMPTED: "run contact acquisition",
+    ContactGap.NO_PUBLIC_CONTACT: "none — nothing public exists; needs a paid source or a different channel",
 }
+
+#: Strategies that must all have run before absence means anything.
+EXHAUSTIVE_STRATEGIES = {"stored_pages", "person_page", "personal_site"}
 
 # Below this, absence of an address says more about our crawling than about the
 # company.
@@ -200,6 +209,23 @@ def diagnose_buyer(session: Session, person: Person) -> BuyerDiagnosis:
             detail="no pages have been fetched for this organization",
         )
 
+    # Did the waterfall actually run to exhaustion for this person?
+    search = session.execute(
+        select(Evidence)
+        .where(
+            Evidence.subject_type == "person",
+            Evidence.subject_id == person.id,
+            Evidence.attribute == "person.contact_search",
+        )
+        .order_by(Evidence.observed_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    exhausted = False
+    if search and search.value_json:
+        ran = set(search.value_json.get("strategies_run") or [])
+        exhausted = EXHAUSTIVE_STRATEGIES <= ran
+
     if profile and profile.has_mx is False:
         return BuyerDiagnosis(
             **base, gap=ContactGap.DOMAIN_ACCEPTS_NO_MAIL,
@@ -263,6 +289,15 @@ def diagnose_buyer(session: Session, person: Person) -> BuyerDiagnosis:
         return BuyerDiagnosis(
             **base, gap=ContactGap.SITE_BARELY_CRAWLED,
             detail=f"only {pages} page(s) stored; absence proves little",
+        )
+
+    if exhausted:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.NO_PUBLIC_CONTACT,
+            detail=(
+                f"every free strategy ran against {pages} stored page(s), this "
+                f"person's own page and any site it linked; nothing public exists"
+            ),
         )
 
     return BuyerDiagnosis(

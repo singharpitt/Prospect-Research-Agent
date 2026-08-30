@@ -178,8 +178,11 @@ class TestPersonalSiteSelection:
         assert PersonalSiteStrategy()._candidate_sites(self._context(html)) == []
 
     def test_the_candidate_list_is_bounded(self):
+        """Bounded against the strategy's own limit, not a copy of it — a test
+        restating a constant just goes stale when the constant moves."""
         html = "".join(f'<a href="https://site{i}.com">x</a>' for i in range(40))
-        assert len(PersonalSiteStrategy()._candidate_sites(self._context(html))) <= 2
+        sites = PersonalSiteStrategy()._candidate_sites(self._context(html))
+        assert len(sites) <= PersonalSiteStrategy.MAX_SITES
 
     def test_it_does_not_run_without_a_person_page(self):
         from app.core.contact_strategies import StrategyContext

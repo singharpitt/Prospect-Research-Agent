@@ -155,6 +155,8 @@ class ProspectInput:
     #: a switchboard shared by everyone at the company does not identify anyone.
     personal_phone: str | None = None
     organization_phone: str | None = None
+    #: A scheduling link this person published.
+    booking_url: str | None = None
     contact_evidence_count: int = 0
 
     # ICP context
@@ -236,6 +238,7 @@ def contact_confidence(
     base_confidence: float,
     has_personal_phone: bool = False,
     has_organization_phone: bool = False,
+    has_booking_link: bool = False,
 ) -> tuple[float, str]:
     """Confidence in the contact path, and a sentence explaining it.
 
@@ -249,6 +252,11 @@ def contact_confidence(
     if email_status is None:
         if has_personal_phone:
             return 0.6, "direct phone number; no email address"
+        if has_booking_link:
+            # Published by the person, explicitly to be contacted. A narrower
+            # channel than email, and rated accordingly — but for buyers whose
+            # companies publish no addresses at all it is the only one there is.
+            return 0.6, "scheduling link the person published; no email address"
         if has_organization_phone:
             return 0.3, (
                 "company switchboard only — reaches the organization, not this "
@@ -392,12 +400,15 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
     )
     # "Reachable" means reachable *as this person*. A company switchboard is
     # recorded and exported, but it does not by itself make someone a prospect.
-    reachable = email_usable or bool(candidate.personal_phone)
+    reachable = (
+        email_usable or bool(candidate.personal_phone) or bool(candidate.booking_url)
+    )
     criteria.append(
         Criterion(
             "contact.exists", reachable,
             candidate.email_address
             or candidate.personal_phone
+            or candidate.booking_url
             or (
                 f"only a company switchboard ({candidate.organization_phone})"
                 if candidate.organization_phone
@@ -412,6 +423,7 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
         base_confidence=candidate.email_confidence,
         has_personal_phone=bool(candidate.personal_phone),
         has_organization_phone=bool(candidate.organization_phone),
+        has_booking_link=bool(candidate.booking_url),
     )
     criteria.append(
         Criterion(

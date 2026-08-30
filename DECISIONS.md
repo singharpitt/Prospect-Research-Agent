@@ -623,3 +623,60 @@ was recommending a remedy that would not fire.
 worse than none: it sends effort at a gap that is already closed as far as the
 system is concerned, and it erodes trust in every other row of the report.
 
+---
+
+## D-029 — A scheduling link is a contact channel
+**Date:** 2026-08-31 · **Status:** accepted
+
+**Context.** Several qualified buyers work at companies that publish no
+personal address anywhere. Their own pages, however, link a booking service.
+
+**Decision.** A scheduling link found on a person's own page is stored as a
+contact path and can satisfy an accepted prospect's reachability, at the same
+confidence as a direct phone number (0.6) — below an observed address, above a
+company switchboard.
+
+**Reasoning.** The person published it *specifically to be contacted*, which is
+the same test every other strategy is ordered by. It is a narrower channel — no
+message can be sent to it — so it does not rank with an address, but for buyers
+whose companies publish nothing it is the only channel that exists, and
+recording it beats recording nothing.
+
+**Consequence.** The prospect reachability CHECK constraint had to change, and
+that exposed the next decision.
+
+---
+
+## D-030 — CHECK constraints need their own drift guard
+**Date:** 2026-08-31 · **Status:** accepted
+
+**Incident.** Adding `booking_url` to the reachability rule changed the model
+and left the database untouched: `alembic check` reported no difference,
+because autogenerate does not compare CHECK constraints at all. A prospect
+reachable only by a scheduling link would have failed at insert, in production,
+with the model insisting it was valid.
+
+`op.drop_constraint` then compounded it — the metadata naming convention is
+applied to the name passed in, so a fully-qualified name came back doubled as
+`ck_prospects_ck_prospects_…`. Constraint changes are written as raw SQL.
+
+**Decision.** `test_schema_drift.py` asserts that named CHECK constraints
+contain the fragments the models require. D-016 caught indexes and defaults;
+this closes the third thing autogenerate silently ignores.
+
+---
+
+## D-031 — "Nothing public exists" is a finding, not a pending task
+**Date:** 2026-08-31 · **Status:** accepted
+
+**Decision.** When every free strategy has run against a buyer and found
+nothing, the diagnostic reports `no_public_contact` rather than leaving them
+indistinguishable from someone never attempted.
+
+**Reasoning.** Dropbox's eight C-suite officers are not a backlog item. Their
+employer publishes one press address and nothing else, and no amount of
+re-running changes that. Reporting them as "no address on fetched pages"
+invites the pipeline to spend budget proving the same absence forever, and
+hides the real question, which is whether a different *kind* of source is
+needed rather than more crawling of the same kind.
+

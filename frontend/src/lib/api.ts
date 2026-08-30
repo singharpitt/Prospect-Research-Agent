@@ -206,6 +206,8 @@ export interface ProspectSummary {
   /** How the address was obtained — separate from whether it validates. */
   email_acquisition: string | null;
   phone: string | null;
+  /** A scheduling link the person published. */
+  booking_url: string | null;
   icp_score: number | null;
   status: ProspectStatus;
   confidence: number;

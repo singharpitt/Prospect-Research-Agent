@@ -75,6 +75,11 @@ class Person(Base, TimestampMixin):
     # --- Contact (non-email) ---
     linkedin_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     phone: Mapped[str | None] = mapped_column(Str64, nullable=True)
+    #: A scheduling link the person published. A narrower channel than email —
+    #: you cannot send a message to it — but they published it precisely to be
+    #: contacted, which for many decision makers is the only channel that
+    #: exists at all.
+    booking_url: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # --- Quality ---
     confidence: Mapped[float] = mapped_column(

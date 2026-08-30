@@ -68,6 +68,36 @@ def test_required_extensions_are_installed(db):
         assert found, f"extension {extension} is not installed"
 
 
+# CHECK constraints Alembic's autogenerate does not compare, so a model change
+# can silently fail to reach the database. Each entry is a fragment that must
+# appear in the live definition.
+REQUIRED_CHECK_CONSTRAINTS = [
+    ("ck_prospects_accepted_prospect_is_reachable", "booking_url"),
+    ("ck_organizations_merged_requires_target", "merged_into_id"),
+    ("ck_evidence_evidence_has_value", "value_json"),
+]
+
+
+@pytest.mark.parametrize("name,fragment", REQUIRED_CHECK_CONSTRAINTS)
+def test_check_constraints_match_the_models(db, name, fragment):
+    """`alembic check` does not compare CHECK constraints.
+
+    Observed live: the model allowed a booking link to satisfy an accepted
+    prospect's reachability while the database still demanded an email or a
+    phone, and autogenerate reported no difference at all.
+    """
+    definition = db.execute(
+        text("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = :n"),
+        {"n": name},
+    ).scalar_one_or_none()
+
+    assert definition, f"constraint {name} is missing"
+    assert fragment in definition, (
+        f"{name} does not mention {fragment!r}; the model and the database have "
+        f"drifted:\n  {definition}"
+    )
+
+
 TIMESTAMP_DEFAULT_COLUMNS = [
     ("evidence", "created_at"),
     ("source_trust_history", "changed_at"),

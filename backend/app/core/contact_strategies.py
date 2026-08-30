@@ -113,6 +113,36 @@ class StrategyContext:
         return True
 
 
+#: Fragments that mark a domain as a project — a talk, a book, an event —
+#: rather than somebody's own site.
+_PROJECT_DOMAIN_HINTS = (
+    "conf", "conference", "summit", "meetup", "event", "book", "workshop",
+    "course", "podcast", "newsletter", "awards", "festival", "expo", "camp",
+)
+
+
+def _looks_like_a_project(host: str, full_url: str = "") -> bool:
+    """Is this a thing they made rather than where they live?
+
+    Checked against the whole hostname, not the registrable label:
+    ``book.webtypography.net`` is a book, and its label is "webtypography".
+    """
+    haystack = f"{host} {full_url}".lower()
+    return any(hint in haystack for hint in _PROJECT_DOMAIN_HINTS)
+
+
+#: Scheduling services. Not a personal site, but a link to one is a real way
+#: to reach a decision maker — often a better one than an address, since they
+#: published it precisely to be booked.
+BOOKING_HOSTS = frozenset(
+    {
+        "calendly.com", "cal.com", "app.google", "savvycal.com", "hubspot.com",
+        "youcanbook.me", "acuityscheduling.com", "koalendar.com", "zcal.co",
+        "tidycal.com", "book.ms", "chilipiper.com", "calendarhero.com",
+    }
+)
+
+
 def _name_tokens(person: Person) -> tuple[str | None, str | None]:
     first, last = person.first_name, person.last_name
     if not first:
@@ -254,6 +284,53 @@ class PersonPageStrategy(ContactStrategy):
             return [first]
         return [f"{first}-{last}", f"{first}{last}", f"{first}.{last}"]
 
+    def _linked_url(self, context: StrategyContext) -> str | None:
+        """Find this person's page by the link the team page already carries.
+
+        Guessing URL templates costs a request per miss and only works for
+        conventions we happen to have listed — Scandit's cost five requests and
+        found nothing, leaving no budget for the strategy that would have
+        worked. The team page has already been fetched and stored, and it links
+        each person's page by name. Reading it is free and exact.
+        """
+        from selectolax.parser import HTMLParser
+
+        from app.core.evidence_store import read_document
+
+        first, last = _name_tokens(context.person)
+        tokens = [re.sub(r"[^a-z]", "", t.lower()) for t in (first, last) if t]
+        tokens = [t for t in tokens if len(t) >= 3]
+        if not tokens:
+            return None
+
+        company_domain = registrable_domain(context.domain or "")
+
+        for document in context.stored_documents[:12]:
+            if document.content_type and "html" not in document.content_type:
+                continue
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+            try:
+                tree = HTMLParser(html)
+            except Exception:  # noqa: BLE001
+                continue
+
+            for anchor in tree.css("a[href]"):
+                href = anchor.attributes.get("href") or ""
+                absolute = canonical_url(
+                    href if "://" in href else f"https://{context.domain}{href}"
+                )
+                if not absolute or registrable_domain(absolute) != company_domain:
+                    continue
+                path = absolute.split(company_domain, 1)[-1].lower()
+                # Every name token must appear in the path: "richard-rutter"
+                # matches, "richard-branson-on-design" does not.
+                if all(token in path for token in tokens):
+                    return absolute
+        return None
+
     def run(self, context: StrategyContext) -> list[ContactCandidate]:
         from app.extraction.emails import extract_emails
 
@@ -262,13 +339,18 @@ class PersonPageStrategy(ContactStrategy):
         if not slugs:
             return found
 
-        # Only the first slug form is tried per template: a company uses one
-        # convention, and probing every combination would multiply requests
-        # against a host for no additional information.
-        for template in self.PATH_TEMPLATES:
+        # The link, if the team page gave us one, then the conventional
+        # templates as a fallback.
+        linked = self._linked_url(context)
+        urls = [linked] if linked else []
+        urls += [
+            f"https://{context.domain}{template.format(slug=slugs[0])}"
+            for template in self.PATH_TEMPLATES
+        ]
+
+        for url in urls:
             if not context.spend():
                 break
-            url = f"https://{context.domain}{template.format(slug=slugs[0])}"
             result = context.fetch(url)
             if result is None or not getattr(result, "ok", False):
                 continue
@@ -336,8 +418,11 @@ class PersonalSiteStrategy(ContactStrategy):
             "goodreads.com", "amazon.com", "eventbrite.com", "meetup.com",
             "wikipedia.org", "crunchbase.com", "producthunt.com",
         }
-    )
+    ) | BOOKING_HOSTS
     CONTACT_PATHS = ("", "/contact", "/about", "/contact-me", "/hire-me")
+    #: How many candidate sites to try. Three rather than two because a bio
+    #: routinely links a conference and a book alongside the personal site.
+    MAX_SITES = 3
 
     def applicable(self, context: StrategyContext) -> bool:
         return bool(getattr(context, "person_page_html", None))
@@ -366,16 +451,25 @@ class PersonalSiteStrategy(ContactStrategy):
 
             score = 0.3
             label = host.split(".")[0].lower()
-            # A domain carrying the person's name is almost certainly theirs.
+            # A domain carrying the person's name is almost certainly theirs —
+            # but most are not named after their owner. adactio.com is Jeremy
+            # Keith's and clagnut.com is Richard Rutter's, and neither contains
+            # a name, so this is a bonus rather than a requirement.
             if any(part in label for part in name_parts):
                 score += 0.6
             # A bare root link reads as "this is my site"; a deep link is a
-            # reference to something.
-            if canonical_url(href).count("/") <= 3:
-                score += 0.2
+            # reference to something on someone else's.
+            if href.rstrip("/").count("/") <= 2:
+                score += 0.3
+            # Domains that describe a project rather than a person. A talk, a
+            # book or a conference is something they made, not where they live.
+            if _looks_like_a_project(host, href):
+                score -= 0.35
             scored[host] = max(scored.get(host, 0.0), score)
 
-        return [h for h, _ in sorted(scored.items(), key=lambda kv: -kv[1])][:2]
+        return [
+            h for h, score in sorted(scored.items(), key=lambda kv: -kv[1]) if score > 0
+        ][: self.MAX_SITES]
 
     def run(self, context: StrategyContext) -> list[ContactCandidate]:
         from app.extraction.emails import extract_emails
@@ -498,9 +592,38 @@ STRATEGIES: list[ContactStrategy] = [
 ]
 
 
+def find_booking_links(html: str) -> list[str]:
+    """Scheduling links on a page about a person.
+
+    A decision maker who publishes a booking link has stated exactly how they
+    want to be reached, which for outreach purposes is often stronger than an
+    address — and for the people whose companies publish no addresses at all,
+    it may be the only channel that exists.
+    """
+    from selectolax.parser import HTMLParser
+
+    if not html:
+        return []
+    try:
+        tree = HTMLParser(html)
+    except Exception:  # noqa: BLE001
+        return []
+
+    found: list[str] = []
+    for anchor in tree.css("a[href]"):
+        url = canonical_url(anchor.attributes.get("href") or "")
+        if not url:
+            continue
+        if registrable_domain(url) in BOOKING_HOSTS and url not in found:
+            found.append(url)
+    return found[:3]
+
+
 @dataclass
 class AcquisitionResult:
     candidates: list[ContactCandidate] = field(default_factory=list)
+    #: Scheduling links found on the way. Not addresses, but real channels.
+    booking_urls: list[str] = field(default_factory=list)
     strategies_run: list[str] = field(default_factory=list)
     strategies_skipped: list[str] = field(default_factory=list)
     requests_spent: int = 0
@@ -540,6 +663,14 @@ def acquire_contacts(context: StrategyContext) -> AcquisitionResult:
 
         result.strategies_run.append(strategy.key)
         result.candidates.extend(candidates)
+
+        # Booking links surface on the same pages the strategies fetch, so
+        # collecting them costs nothing extra.
+        page_html = getattr(context, "person_page_html", None)
+        if page_html:
+            for url in find_booking_links(page_html):
+                if url not in result.booking_urls:
+                    result.booking_urls.append(url)
 
         best = result.best
         if best and best.confidence >= SUFFICIENT_CONFIDENCE:

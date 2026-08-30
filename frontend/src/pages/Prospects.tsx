@@ -15,7 +15,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { api, type ProspectListResponse, type ProspectSummary } from "../lib/api";
-import { absolute, ago, flag, num, percent, safeMailto, safeTel } from "../lib/format";
+import { absolute, ago, flag, num, percent, safeHref, safeMailto, safeTel } from "../lib/format";
 import { Empty, ErrorBox, Loading, Pill, Score } from "../components/primitives";
 
 const PAGE_SIZE = 100;
@@ -269,7 +269,19 @@ export default function Prospects() {
                     <td className="mono">
                       {p.phone ? (
                         <a href={safeTel(p.phone)} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
-                      ) : "—"}
+                      ) : p.booking_url ? (
+                        <a
+                          href={safeHref(p.booking_url)}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          onClick={(e) => e.stopPropagation()}
+                          title="Scheduling link this person published"
+                        >
+                          book ↗
+                        </a>
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td className="num">
                       <Score
