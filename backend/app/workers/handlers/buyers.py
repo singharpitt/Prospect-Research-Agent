@@ -21,12 +21,22 @@ from sqlalchemy.orm import Session
 
 from app.acquisition.http import FetchError, fetch
 from app.core import evidence as ev
-from app.core.buyer import BuyerCandidate, policy_for_size, select_buyers
+from app.core.buyer import (
+    BuyerCandidate,
+    classify_title,
+    policy_for_size,
+    select_buyers,
+)
 from app.core.evidence_store import store_fetch_result
 from app.core.normalize import (
     normalize_person_name,
     registrable_domain,
     split_person_name,
+)
+from app.extraction.imprint import (
+    conventional_imprint_urls,
+    extract_officers,
+    find_imprint_urls,
 )
 from app.extraction.contact import (
     ContactDetails,
@@ -65,6 +75,8 @@ MAX_CONTACT_PAGES = 1
 MAX_CONVENTIONAL_PROBES = 3
 # How many stored pages to re-mine per organization. Bounded because parsing is
 # not free, and ordered largest-first so the richest capture is always included.
+MAX_IMPRINT_PROBES = 2
+
 MAX_STORED_DOCUMENTS = 12
 MAX_PAGE_BYTES = 1024 * 1024
 
@@ -185,6 +197,33 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             continue
         pages_fetched += 1
         absorb(page.text, page.final_url)
+
+    # The statutory imprint. Germany and Austria (DDG §5) compel a commercial
+    # website to name the natural persons authorised to represent the company;
+    # France compels naming a directeur de la publication. It is the one page
+    # where a decision-maker's name is a legal obligation rather than a
+    # marketing choice, which is why it is worth probing on companies that
+    # publish nothing else about their people. Probed only where the duty
+    # exists, because two requests spent guessing is two the contact waterfall
+    # no longer has.
+    imprint_officers: list[str] = []
+    if homepage is not None and _imprint_is_likely(organization, domain.hostname):
+        imprint_urls = find_imprint_urls(homepage.text, homepage.final_url) or \
+            conventional_imprint_urls(homepage.final_url)
+        for url in imprint_urls[:MAX_IMPRINT_PROBES]:
+            page = _fetch_page(session, organization, source, url)
+            if page is None:
+                continue
+            pages_fetched += 1
+            probed_urls.append(url)
+            absorb(page.text, page.final_url)
+            for officer in extract_officers(page.text, source_url=page.final_url):
+                candidate = _officer_to_candidate(officer)
+                if candidate is not None:
+                    candidates.append(candidate)
+                    imprint_officers.append(officer.name)
+            # One imprint per company; a second path is the same page or none.
+            break
 
     # Re-read every version of this organization's pages that has ever been
     # stored, not only what this run fetched. Two reasons, both observed live:
@@ -531,6 +570,70 @@ def _open_roles(session: Session, organization: Organization) -> int | None:
         return int(value) if value else None
     except (TypeError, ValueError):
         return None
+
+
+def _imprint_is_likely(organization: Organization, hostname: str) -> bool:
+    """Is this company under a duty to publish a named representative?
+
+    Germany and Austria are the strong cases; France compels a directeur de la
+    publication; Switzerland and Liechtenstein are weaker but conventional. A
+    company outside those jurisdictions usually has no such page, and probing
+    for it would spend the crawl budget proving a 404.
+    """
+    tld = hostname.rsplit(".", 1)[-1].lower()
+    if tld in {"de", "at", "ch", "fr", "li"}:
+        return True
+    return (organization.country_code or "").upper() in {"DE", "AT", "CH", "FR", "LI"}
+
+
+#: German and French statutory role labels, mapped to the English titles the
+#: buyer taxonomy already understands. Mapping rather than special-casing keeps
+#: one classifier as the authority on seniority, so a German managing director
+#: and an English one are tiered by the same rule.
+_OFFICER_TITLE_EQUIVALENT = {
+    "Geschäftsführer": "Managing Director",
+    "Geschäftsführerin": "Managing Director",
+    "Geschäftsführung": "Managing Director",
+    "Vorstandsvorsitzender": "Chief Executive Officer",
+    "Vorstand": "Managing Director",
+    "Vorständin": "Managing Director",
+    "Inhaber": "Owner",
+    "Inhaberin": "Owner",
+    "Vertretungsberechtigter": "Managing Director",
+    "Vertretungsberechtigter Gesellschafter": "Managing Partner",
+    "Vertreten durch": "Managing Director",
+    "Prokurist": "Authorised Signatory",
+    "Directeur de la publication": "Managing Director",
+    "Directrice de la publication": "Managing Director",
+    "Représentant légal": "Managing Director",
+    "Gérant": "Managing Director",
+}
+
+
+def _officer_to_candidate(officer) -> BuyerCandidate | None:
+    """Turn a named statutory representative into a buyer candidate.
+
+    ``source_is_registry`` is set because that is what this is: a legally
+    compelled disclosure, not a page somebody wrote about themselves. The
+    original German label is kept in ``extras`` so the operator sees what the
+    page actually said rather than only our translation of it.
+    """
+    equivalent = _OFFICER_TITLE_EQUIVALENT.get(officer.role_label)
+    if not equivalent:
+        return None
+    classification = classify_title(equivalent, source_is_registry=True)
+    if classification.tier == "non_buyer":
+        return None
+    return BuyerCandidate(
+        full_name=officer.name,
+        title=equivalent,
+        classification=classification,
+        confidence=0.85,
+        source_url=officer.evidence_url,
+        locator="imprint",
+        context=officer.context,
+        extras={"statutory_role": officer.role_label, "source": "imprint"},
+    )
 
 
 def _senior_count(candidates: list[BuyerCandidate]) -> int:

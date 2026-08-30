@@ -344,3 +344,96 @@ Declared **before** the pilot runs.
 **A failed pilot is a result, not a setback.** It gets documented here and the
 search moves to §J.2. The objective is more *accepted prospects* — not more
 companies, pages, employees or raw contacts.
+
+---
+
+## N. Pilot 1 result — **FAILED on its stated criterion**
+
+20 German and Austrian companies seeded, full pipeline run, measured against
+the criteria fixed in §M before the pilot started.
+
+| Metric | Baseline | Target | **Measured** | |
+|---|---|---|---|---|
+| buyer → usable contact | 16% | ≥ 25% | **0%** | ✗ |
+| accepted prospects | 5 | ≥ 8 | **5** (unchanged) | ✗ |
+| requests per accepted prospect | ~35 | ≤ 20 | **∞** | ✗ |
+| blocked-host rate | — | < 20% | 3/20 = 15% | ✓ |
+| false person names | 0 | 0 | **0** | ✓ |
+
+```
+PILOT     20 orgs → 19 qualified → 25 buyers →  0 contacts → 0 accepted
+BASELINE  23 orgs → 17 qualified → 32 buyers →  4 contacts → 5 accepted
+```
+
+### What it did achieve
+
+The imprint is an **excellent buyer source**. Pilot buyers went from 9 to 25
+once officer mining worked: 22 named Tier-1 representatives extracted from 10
+imprints — **every imprint we could fetch produced at least one**. Statutory
+provenance, one request, no ToS exposure, and it works on companies that
+publish nothing else about their people.
+
+### Why it produced no contacts
+
+Verified against the stored bytes rather than assumed, the same way §B was:
+
+| Company | Officers | Emails published |
+|---|---|---|
+| netzstrategen.com | 1 | `info@` |
+| sipgate.de | 2 | `info@` |
+| dpunkt.de | 2 | `hallo@` |
+| mindmatters.de | 1 | `hallo@` |
+| diva-e.com | 3 | `info@` |
+| chefkoch.de | 5 | `david.breul@`, `dsa@funkemedien.de` |
+| exxeta.com | 3 | `info@` |
+| tourlane.de | 1 | `hello@`, `press@` |
+| wunderflats.com | 2 | `info@`, `support@` |
+| hellogetsafe.com | 2 | — |
+
+**0 of 10 imprints publish a personal address for any officer they name.**
+
+Chefkoch is the instructive exception: `david.breul@chefkoch.de` *is* a
+person-level address, and it was correctly **not** attached, because David
+Breul is not one of the five Geschäftsführung members listed — he is the
+§18 MStV content-responsible person. Attaching it would have been precisely
+the `company mailbox → person email` promotion the directive forbids.
+
+### The generalisable finding
+
+**Legal compulsion produces named people, not reachable people.**
+
+The statute requires that *the company* be contactable — it is satisfied by
+`info@`. It says nothing about the individual. The hypothesis in §C.3 assumed
+that compelling disclosure of a person and compelling a contact route to that
+person were the same duty. They are not, and that is why the pilot failed.
+
+This is worth more than the pilot cost. It rules out the entire class:
+Handelsregister, FCA, Companies House, SEC officer filings and every other
+statutory register will name decision-makers and give no personal contact, for
+exactly the same reason.
+
+### Disposition
+
+**The imprint strategy is kept, reclassified.** It is retained as a *buyer*
+source, where it is measurably strong, and dropped as a *contact* source, where
+it measured zero. `ImprintStrategy` remains in the waterfall because it costs
+one request on companies that are in scope for it anyway and would capture a
+personal address if one were ever published — but it is not counted on.
+
+**Cost of the pilot:** `missing_contact` grew from 36 to 52. More buyers, none
+reachable. That is an honest worsening of the headline ratio and is left
+visible rather than hidden, because the buyers are real and the ratio is the
+truth about them.
+
+### What this changes about §J
+
+§J.2 (Contracts Finder) and §J.3 (Companies House) are **downgraded**. Both are
+organization/buyer sources whose contact leg was always assumed rather than
+demonstrated, and §N now shows why that assumption fails for statutory sources
+generally. Building either before a working contact channel exists would repeat
+this pilot at larger scale.
+
+**The next question is therefore not "which source lists more companies" but
+"where does a person publish their own contact details".** §C.2 remains the only
+supported answer — the individual's own web presence — and every accepted
+prospect the system has still comes from it.

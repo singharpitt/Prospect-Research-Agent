@@ -624,8 +624,121 @@ class DomainPatternStrategy(ContactStrategy):
 
 #: Ordered by evidence strength, then by cost. Acquisition walks this list and
 #: stops as soon as a sufficiently strong contact exists.
+class ImprintStrategy(ContactStrategy):
+    """Read the statutory imprint the company is legally required to publish.
+
+    Germany and Austria (DDG §5) compel a commercial website to name the
+    natural persons authorised to represent the company and to publish contact
+    details; France compels naming a directeur de la publication. That makes
+    this page unlike a team page: it exists because the law says so, not
+    because the company wants to be found, so it is present even on companies
+    that publish nothing else about their people.
+
+    **The imprint's own email is the company's mailbox.** It is published so
+    that the *company* is reachable, and attaching it to the officer named a
+    few lines above would fabricate a personal address that nobody ever
+    published. Only an address whose local part matches this person is
+    returned, exactly as on any other page.
+
+    The officers themselves are mined during buyer discovery, where a named
+    representative becomes a Tier-1 buyer with statutory provenance.
+    """
+
+    key = "imprint"
+    request_cost = 2
+    max_confidence = 0.9
+
+    #: Jurisdictions that compel a named representative on the website.
+    COMPELLED_TLDS = frozenset({"de", "at", "ch", "fr", "li"})
+    COMPELLED_COUNTRIES = frozenset({"DE", "AT", "CH", "FR", "LI"})
+
+    def applicable(self, context: StrategyContext) -> bool:
+        """Only where an imprint is likely, so the budget is not spent guessing.
+
+        Two requests against a US company that has no such page is two requests
+        that the personal-site strategy could have used.
+        """
+        if not context.domain:
+            return False
+        tld = context.domain.rsplit(".", 1)[-1].lower()
+        if tld in self.COMPELLED_TLDS:
+            return True
+        country = (getattr(context.organization, "country_code", None) or "").upper()
+        if country in self.COMPELLED_COUNTRIES:
+            return True
+        # A .com company operating in Germany still publishes one, and says so
+        # by linking it. That link is evidence; a guess is not.
+        return bool(self._urls_from_stored(context))
+
+    def _urls_from_stored(self, context: StrategyContext) -> list[str]:
+        from app.core.evidence_store import read_document
+        from app.extraction.imprint import find_imprint_urls
+
+        for document in context.stored_documents[:8]:
+            if document.content_type and "html" not in document.content_type:
+                continue
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+            urls = find_imprint_urls(html, document.url_canonical)
+            if urls:
+                return urls
+        return []
+
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        from app.extraction.emails import extract_emails
+        from app.extraction.imprint import conventional_imprint_urls
+
+        urls = self._urls_from_stored(context)
+        if not urls:
+            urls = conventional_imprint_urls(f"https://{context.domain}/")
+
+        found: list[ContactCandidate] = []
+        for url in urls[:3]:
+            if not context.spend():
+                break
+            result = context.fetch(url)
+            if result is None or not getattr(result, "ok", False):
+                continue
+
+            html = result.text
+            context.imprint_html = html  # type: ignore[attr-defined]
+            context.imprint_url = result.final_url  # type: ignore[attr-defined]
+
+            for address in extract_emails(html):
+                affinity = address_matches_person(address, context.person)
+                # The whole point of the guard. An imprint always carries a
+                # company mailbox, and a company mailbox is not this person.
+                if affinity < 0.6:
+                    continue
+                candidate = ContactCandidate(
+                    address=address,
+                    person_id=context.person.id,
+                    strategy=self.key,
+                    acquisition_method="observed",
+                    confidence=min(self.max_confidence, 0.6 + 0.3 * affinity),
+                    evidence_url=result.final_url,
+                    reasoning=(
+                        f"published on the company's statutory imprint at "
+                        f"{result.final_url}, and the local part matches this person"
+                    ),
+                    chain=[f"imprint {result.final_url}"],
+                )
+                if candidate.is_role_account:
+                    continue
+                found.append(candidate)
+
+            # The imprint is one page per company; a second path is the same
+            # page or nothing.
+            break
+
+        return found
+
+
 STRATEGIES: list[ContactStrategy] = [
     StoredPagesStrategy(),
+    ImprintStrategy(),
     PersonPageStrategy(),
     PersonalSiteStrategy(),
     DomainPatternStrategy(),
