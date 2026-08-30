@@ -30,6 +30,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import update
@@ -55,9 +56,16 @@ LEASE_SECONDS: dict[str, int] = {
 DEFAULT_LEASE = 600
 HEARTBEAT_INTERVAL = 30.0
 
+# Touched by the heartbeat thread. The container healthcheck reads its mtime:
+# without it a crash-looping worker keeps reporting "Up" because the container
+# is technically running while its process dies and restarts. Observed exactly
+# that after a dependency was added and the worker image was not rebuilt.
+LIVENESS_FILE = Path("/tmp/pra-worker-alive")
+
 # How often the worker enqueues its own housekeeping.
 MAINTENANCE_INTERVAL = timedelta(minutes=5)
 REFRESH_SWEEP_INTERVAL = timedelta(hours=1)
+BACKUP_INTERVAL = timedelta(hours=24)
 
 
 class Worker:
@@ -184,9 +192,22 @@ class Worker:
         try:
             handler_fn = get_handler(job_type)
             if handler_fn is None:
-                # An unknown type is a deployment mismatch, not a transient
-                # fault; retrying it forever would just fill the queue.
-                self._fail(job_id, f"no handler registered for '{job_type}'", retry=False)
+                # Most often this worker is running older code than whatever
+                # enqueued the job — a rolling deploy, or a dev container that
+                # was not restarted after a new handler landed. That resolves
+                # itself, so retry with backoff instead of killing the job on
+                # the spot. Only a genuinely unknown type exhausts its attempts
+                # and dies, which is the outcome worth investigating.
+                self._fail(
+                    job_id,
+                    f"no handler registered for '{job_type}' — this worker may be "
+                    f"running older code than the enqueuing process",
+                    retry=True,
+                )
+                log.warning(
+                    "worker.unknown_job_type",
+                    job_type=job_type, known=known_job_types(),
+                )
                 return
 
             with session_scope() as session:
@@ -241,7 +262,9 @@ class Worker:
         through hundreds of polite requests — would look like a dead worker,
         get reclaimed, and run a second time concurrently.
         """
+        self._touch_liveness()
         while not self._stop.wait(HEARTBEAT_INTERVAL):
+            self._touch_liveness()
             with self._in_flight_lock:
                 held = list(self._in_flight)
             if not held:
@@ -259,6 +282,12 @@ class Worker:
             except Exception as exc:  # noqa: BLE001
                 log.warning("worker.heartbeat_failed", error=str(exc)[:200])
 
+    def _touch_liveness(self) -> None:
+        try:
+            LIVENESS_FILE.touch()
+        except OSError as exc:  # pragma: no cover - a full or read-only /tmp
+            log.warning("worker.liveness_touch_failed", error=str(exc)[:200])
+
     def _maintenance_loop(self) -> None:
         """Keep housekeeping jobs flowing without an external scheduler.
 
@@ -275,6 +304,14 @@ class Worker:
                         session, "maintenance.reap", {},
                         priority=100.0,
                         dedup_key=f"maintenance.reap:{now:%Y%m%d%H%M}",
+                    )
+                    # Daily backup. The dedup key is the date, so several
+                    # worker replicas produce one backup, not N.
+                    enqueue(
+                        session, "maintenance.backup", {},
+                        priority=5.0,  # never ahead of real work
+                        dedup_key=f"maintenance.backup:{now:%Y%m%d}",
+                        max_attempts=2,
                     )
                     if now - last_refresh_sweep >= REFRESH_SWEEP_INTERVAL:
                         enqueue(

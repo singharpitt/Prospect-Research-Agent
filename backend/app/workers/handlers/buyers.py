@@ -24,6 +24,11 @@ from app.core import evidence as ev
 from app.core.buyer import BuyerCandidate, policy_for_size, select_buyers
 from app.core.evidence_store import store_fetch_result
 from app.core.normalize import normalize_person_name, split_person_name
+from app.extraction.contact import (
+    ContactDetails,
+    extract_contact_details,
+    find_contact_page_urls,
+)
 from app.extraction.people import (
     EXTRACTOR_VERSION,
     ExtractionStats,
@@ -44,7 +49,12 @@ log = get_logger(__name__)
 # How many pages beyond the homepage to follow. Two covers "/about" plus
 # "/team"; more is rarely additive and multiplies crawl cost across every
 # organization in the database.
+CONTACT_VERSION = "1"
+
 MAX_TEAM_PAGES = 2
+# One contact page is almost always enough; companies do not spread a
+# switchboard number across several.
+MAX_CONTACT_PAGES = 1
 MAX_PAGE_BYTES = 1024 * 1024
 
 
@@ -82,6 +92,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
 
     candidates: list[BuyerCandidate] = []
     stats = ExtractionStats()
+    contact = ContactDetails()
     pages_fetched = 0
     homepage_url = f"https://{domain.hostname}/"
 
@@ -91,13 +102,30 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         stats.titles_seen += page_stats.titles_seen
         stats.non_buyer_titles += page_stats.non_buyer_titles
 
+        # Contact details come from the same pages, so they cost no extra
+        # fetches: a homepage footer and a team page both routinely carry the
+        # switchboard number and the general mailbox.
+        page_contact = extract_contact_details(
+            html, country_hint=organization.country_code
+        )
+        seen_numbers = {p.e164 for p in contact.phones}
+        contact.phones.extend(
+            p for p in page_contact.phones if p.e164 not in seen_numbers
+        )
+        contact.emails |= page_contact.emails
+        contact.addresses.extend(
+            a for a in page_contact.addresses if a not in contact.addresses
+        )
+
     homepage = _fetch_page(session, organization, source, homepage_url)
     if homepage is not None:
         pages_fetched += 1
         absorb(homepage.text, homepage.final_url)
         team_urls = find_team_page_urls(homepage.text, homepage.final_url)
+        contact_urls = find_contact_page_urls(homepage.text, homepage.final_url)
     else:
         team_urls = []
+        contact_urls = []
 
     for url in team_urls[:MAX_TEAM_PAGES]:
         # Stop early once the policy is satisfied; the remaining pages would
@@ -109,6 +137,20 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             continue
         pages_fetched += 1
         absorb(page.text, page.final_url)
+
+    # A contact page is worth fetching even when enough buyers were already
+    # found: it is where the phone number lives, and a buyer with no way to
+    # reach them is not a prospect.
+    for url in contact_urls[:MAX_CONTACT_PAGES]:
+        if url in {homepage.final_url if homepage else None, *team_urls}:
+            continue
+        page = _fetch_page(session, organization, source, url)
+        if page is None:
+            continue
+        pages_fetched += 1
+        absorb(page.text, page.final_url)
+
+    _store_contact_details(session, organization, source, contact)
 
     kept, rejected = select_buyers(candidates, policy)
 
@@ -147,6 +189,9 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             "policy_band": policy.band,
             "policy_rationale": policy.rationale,
             "team_urls": team_urls[:MAX_TEAM_PAGES],
+            "contact_urls": contact_urls[:MAX_CONTACT_PAGES],
+            "phones_found": len(contact.phones),
+            "contact_emails_found": len(contact.emails),
         },
         source_id=source.id if source else None,
         source_url=homepage_url,
@@ -180,6 +225,83 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         "rejected": len(rejected),
         "policy": policy.band,
     }
+
+
+def _store_contact_details(
+    session: Session,
+    organization: Organization,
+    source: Source | None,
+    contact: ContactDetails,
+) -> None:
+    """Record the organization's contact points, best-first.
+
+    The chosen number is the highest-confidence one, preferring a number whose
+    country matches the organization's — a company's own switchboard, not the
+    number of a regional office or a partner listed in the footer.
+    """
+    if contact.phones:
+        def rank(candidate) -> tuple:
+            matches_country = (
+                organization.country_code is not None
+                and candidate.country_code == organization.country_code
+            )
+            return (-candidate.confidence, not matches_country, candidate.e164)
+
+        best = sorted(contact.phones, key=rank)[0]
+        organization.phone = best.e164[:64]
+        organization.phone_country = best.country_code
+
+        ev.record(
+            session,
+            subject_type="organization",
+            subject_id=organization.id,
+            organization_id=organization.id,
+            attribute="organization.phone",
+            value=best.e164,
+            value_json={
+                "display": best.display,
+                "country": best.country_code,
+                "type": best.number_type,
+                "all_numbers": [
+                    {"e164": p.e164, "country": p.country_code, "type": p.number_type}
+                    for p in contact.phones[:10]
+                ],
+            },
+            source_id=source.id if source else None,
+            collector="contact_extractor",
+            collector_version=CONTACT_VERSION,
+            confidence=best.confidence,
+            extraction_locator=best.locator,
+            context_snippet=best.context,
+        )
+
+    if contact.addresses:
+        organization.headquarters_address = contact.addresses[0][:2000]
+        ev.record(
+            session,
+            subject_type="organization",
+            subject_id=organization.id,
+            organization_id=organization.id,
+            attribute="organization.address",
+            value=contact.addresses[0],
+            value_json={"all_addresses": contact.addresses[:5]},
+            source_id=source.id if source else None,
+            collector="contact_extractor",
+            collector_version=CONTACT_VERSION,
+            confidence=ev.CONFIDENCE_SELECTOR,
+        )
+
+    # A general mailbox is not a buyer, but it is a real way to reach the
+    # company, so it is kept on the organization rather than attached to a person.
+    from app.core.email_validation import ROLE_LOCAL_PARTS
+
+    role_mailboxes = [
+        address
+        for address in sorted(contact.emails)
+        if address.partition("@")[0] in ROLE_LOCAL_PARTS
+    ]
+    if role_mailboxes and not organization.contact_email:
+        organization.contact_email = role_mailboxes[0][:255]
 
 
 def _open_roles(session: Session, organization: Organization) -> int | None:

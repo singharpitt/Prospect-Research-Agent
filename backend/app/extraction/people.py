@@ -148,6 +148,25 @@ def _clean(text: str | None) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
+def _first_text_of(node: Node) -> str:
+    """The element's *first* direct text run, not all of them joined.
+
+    selectolax's ``text(deep=False)`` concatenates every direct text child, so
+    a card like ``<div>Chief Legal Officer<span/>Will Yoon is our…</div>``
+    yields "Chief Legal OfficerWill Yoon is our…" — a title glued to a bio,
+    with no separator to split on afterwards. Observed live on a real
+    leadership page. Taking only the first run keeps the label.
+    """
+    child = node.child
+    while child is not None:
+        if child.tag == "-text":
+            text = _clean(child.text())
+            if text:
+                return text
+        child = child.next
+    return ""
+
+
 @dataclass
 class ExtractionStats:
     """What the extractor saw, including what it deliberately did not keep.
@@ -293,9 +312,41 @@ def _from_dom(
         return found
 
     for node in body.traverse(include_text=False):
-        text = _clean(node.text(deep=False))
+        text = _first_text_of(node)
         if not text or len(text) > MAX_TITLE_TEXT:
             continue
+
+        # "Eric Webster, Chief Business Officer" in one element — a very common
+        # heading shape, and one where no sibling holds the name.
+        paired = _split_name_and_title(text)
+        if paired is not None:
+            pair_name, pair_title = paired
+            pair_classification = classify_title(pair_title)
+            if pair_classification.is_buyer:
+                if stats is not None:
+                    stats.titles_seen += 1
+                found.append(
+                    BuyerCandidate(
+                        full_name=pair_name,
+                        title=normalize_title(pair_title),
+                        classification=pair_classification,
+                        # The element states both facts and their relationship,
+                        # so this is stronger than inferring from layout — but
+                        # a testimonial credit has exactly the same shape, so
+                        # quotation context and a trailing employer knock it
+                        # back below anything found on a real team page.
+                        confidence=(
+                            0.35
+                            if _is_third_party_credit(node, pair_title)
+                            else 0.75
+                        ),
+                        source_url=source_url,
+                        locator=f"{node.tag} (name, title in one element)",
+                        context=text,
+                        linkedin_url=_linkedin_near(node),
+                    )
+                )
+                continue
 
         if len(text.split()) > 8:
             # A title that is the whole of a long block is prose, not a label.
@@ -340,6 +391,55 @@ def _from_dom(
     return found
 
 
+# Elements that mark a quotation or a credit rather than a staff listing.
+_QUOTE_ANCESTORS = frozenset({"blockquote", "cite", "figure", "figcaption", "q"})
+
+
+def _is_third_party_credit(node: Node, title: str) -> bool:
+    """Does this look like someone at another company being quoted?
+
+    Two signals, either sufficient: the element sits inside a quotation, or the
+    title carries a trailing employer ("Chief Operating Officer, Globex"). Both
+    describe the shape of a testimonial credit, which is otherwise identical to
+    a team heading.
+    """
+    ancestor = node
+    for _ in range(6):
+        ancestor = ancestor.parent
+        if ancestor is None:
+            break
+        if ancestor.tag in _QUOTE_ANCESTORS:
+            return True
+
+    # "Chief Operating Officer, Globex Industries" — the trailing segment is
+    # neither a role nor a region, so it is most likely an employer.
+    if "," in title:
+        tail = title.split(",")[-1].strip()
+        if tail and not classify_title(tail).is_buyer and len(tail.split()) <= 5:
+            return True
+
+    return False
+
+
+def _split_name_and_title(text: str) -> tuple[str, str] | None:
+    """Split "Jane Smith, Head of Sales" into its two halves.
+
+    Only accepts the split when the first half validates as a name and the
+    second is short enough to be a title; anything else is left for the other
+    strategies rather than forced into this shape.
+    """
+    for separator in (",", " - ", " – ", " — ", " | ", ": "):
+        if separator not in text:
+            continue
+        head, _, tail = text.partition(separator)
+        head, tail = head.strip(), tail.strip()
+        if not head or not tail or len(tail) > MAX_TITLE_TEXT:
+            continue
+        if looks_like_person_name(head):
+            return head, tail
+    return None
+
+
 def _looks_like_a_role_label(text: str, node: Node) -> bool:
     """Is this short string plausibly somebody's job title?
 
@@ -362,7 +462,7 @@ def _find_name_near(node: Node) -> str | None:
     hops = 0
     while sibling is not None and hops < 4:
         if sibling.tag != "-text":
-            text = _clean(sibling.text(deep=True))
+            text = _clean(sibling.text(deep=True, separator=" "))
             if looks_like_person_name(text):
                 return text
             hops += 1
@@ -395,7 +495,7 @@ def _find_name_near(node: Node) -> str | None:
     hops = 0
     while following is not None and hops < 2:
         if following.tag != "-text":
-            text = _clean(following.text(deep=True))
+            text = _clean(following.text(deep=True, separator=" "))
             if looks_like_person_name(text):
                 return text
             hops += 1
@@ -426,7 +526,11 @@ def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCan
     if body is None:
         return found
 
-    text = _clean(body.text(deep=True))[:200_000]
+    # separator=" " matters: without it selectolax concatenates adjacent
+    # elements directly, so <h3>Eric Webster, Chief Business Officer</h3>
+    # followed by a bio produced "…Chief Business OfficerEric has led…" and the
+    # inline pattern captured the bio as part of the title. Observed live.
+    text = _clean(body.text(deep=True, separator=" "))[:200_000]
 
     for match in _INLINE_RE.finditer(text):
         name = _clean(match.group("name"))
@@ -498,7 +602,7 @@ def find_team_page_urls(html: str, base_url: str, *, limit: int = 4) -> list[str
         score = 0.0
         if any(pattern.search(path) for pattern in _TEAM_PATH_RE):
             score += 1.0
-        if TEAM_LINK_TEXT.search(_clean(anchor.text(deep=True))):
+        if TEAM_LINK_TEXT.search(_clean(anchor.text(deep=True, separator=" "))):
             score += 0.4
         # A shallow path is more likely to be the real section page.
         depth = len([p for p in path.split("/") if p])

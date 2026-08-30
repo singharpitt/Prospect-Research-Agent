@@ -65,6 +65,8 @@ export interface OrganizationSummary {
   buyer_count: number;
   evidence_count: number;
   top_signal: string | null;
+  phone: string | null;
+  contact_email: string | null;
   first_seen_at: string | null;
   last_seen_at: string | null;
   refresh_due_at: string | null;
@@ -117,6 +119,7 @@ export interface PersonOut {
   confidence: number;
   verification_state: string;
   linkedin_url: string | null;
+  phone: string | null;
   emails: EmailOut[];
 }
 
@@ -138,6 +141,8 @@ export interface OrganizationDetail extends OrganizationSummary {
   icp_profile_key: string | null;
   icp_reasons: IcpReasons | null;
   icp_evaluated_at: string | null;
+  phone_country: string | null;
+  headquarters_address: string | null;
   identity_confidence: number;
   refresh_interval_days: number;
   dormancy_level: number;

@@ -131,6 +131,54 @@ class TestDisqualifiers:
         assert classify_title(title).tier == BuyerTier.NON_BUYER
 
 
+class TestRealWorldRegressions:
+    """Cases that a live run against real company sites got wrong."""
+
+    @pytest.mark.parametrize(
+        "title",
+        ["Product Owner", "Senior Product Owner", "Technical Product Owner",
+         "Process Owner", "Service Owner", "Scrum Owner", "Platform Owner"],
+    )
+    def test_a_delivery_owner_is_not_a_business_owner(self, title):
+        """Observed on Scandit's team page: "Senior Product Owner" classified
+        as a Tier 1 owner because it contains the word."""
+        assert classify_title(title).tier == BuyerTier.NON_BUYER
+
+    @pytest.mark.parametrize(
+        "title",
+        ["Owner", "Business Owner", "Owner and Director", "Founder and Owner"],
+    )
+    def test_a_real_owner_still_classifies(self, title):
+        assert classify_title(title).tier == BuyerTier.TIER_1
+
+    @pytest.mark.parametrize(
+        "title,expected_tier",
+        [
+            ("VP Engineering, CIO and Co-founder", BuyerTier.TIER_1),
+            ("VP Product, CTO and Co-founder", BuyerTier.TIER_1),
+            ("CEO and Co-founder", BuyerTier.TIER_1),
+            ("Head of Sales and Marketing", BuyerTier.TIER_3),
+            ("CTO & Co-Founder", BuyerTier.TIER_1),
+        ],
+    )
+    def test_a_compound_title_keeps_its_most_senior_role(self, title, expected_tier):
+        """Observed on Scandit's team page: two co-founders were filed as VPs
+        because only the leading segment was classified, losing the single most
+        valuable fact about them."""
+        assert classify_title(title).tier == expected_tier
+
+    def test_a_trailing_company_name_is_still_dropped(self):
+        """The same segmentation must not mistake a company for a role."""
+        result = classify_title("Managing Director, Northwind Analytics Ltd")
+        assert result.tier == BuyerTier.TIER_1
+        assert result.normalized == "Managing Director"
+
+    def test_a_function_is_borrowed_across_segments(self):
+        """"VP Engineering, CIO" is a technology buyer even when the winning
+        segment is the bare CIO."""
+        assert classify_title("VP Engineering, CIO and Co-founder").function == "technology"
+
+
 class TestRegistryContext:
     def test_director_is_a_board_director_on_a_registry(self):
         """Companies House "Director" means an owner-level decision maker."""

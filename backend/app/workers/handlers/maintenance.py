@@ -29,6 +29,43 @@ def reap(session: Session, job: Job) -> dict[str, Any]:
     return {"leases_reclaimed": reclaimed, "jobs_purged": purged}
 
 
+@handler("maintenance.backup")
+def run_backup(session: Session, job: Job) -> dict[str, Any]:
+    """Take a backup and, periodically, prove it restores.
+
+    Restore verification is not run on every backup because it costs a full
+    restore, but it is run often enough that a silently broken backup is caught
+    in days rather than at the moment it is needed.
+    """
+    from app.ops.backup import (
+        create_database_backup,
+        create_evidence_backup,
+        prune_old_backups,
+        restore_and_verify,
+    )
+
+    result: dict[str, Any] = {}
+
+    database = create_database_backup(session)
+    result["database"] = {"bytes": database.byte_size, "seconds": round(database.duration_seconds, 1)}
+
+    if job.payload.get("include_evidence", True):
+        evidence = create_evidence_backup(session)
+        result["evidence"] = {"bytes": evidence.byte_size}
+
+    if job.payload.get("verify_restore", True):
+        ok, message = restore_and_verify(session, database.record_id)
+        result["restore_verified"] = ok
+        result["restore_detail"] = message
+        if not ok:
+            # A backup that does not restore is not a backup, so this fails the
+            # job loudly rather than reporting success.
+            raise RuntimeError(f"restore verification failed: {message}")
+
+    result["pruned"] = prune_old_backups(session)
+    return result
+
+
 @handler("maintenance.schedule_refresh")
 def schedule_refresh(session: Session, job: Job) -> dict[str, Any]:
     """Re-enqueue organizations whose refresh window has elapsed (EDR-011).

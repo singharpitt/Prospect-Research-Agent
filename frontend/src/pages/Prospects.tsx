@@ -29,6 +29,8 @@ const COLUMNS: {
   { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 100 },
   { key: "status", label: "Status", width: 100 },
   { key: "buyers", label: "Buyers", numeric: true, width: 72 },
+  { key: "phone", label: "Phone", width: 150 },
+  { key: "contact", label: "Company email", width: 190 },
   { key: "signal", label: "Signal" },
   { key: "evidence", label: "Evidence", numeric: true, width: 84 },
   { key: "last_seen_at", label: "Seen", sortable: true, width: 84 },
@@ -208,6 +210,27 @@ export default function Prospects() {
                       <StatusPill status={org.status} />
                     </td>
                     <td className="num">{org.buyer_count || "—"}</td>
+                    <td className="mono">
+                      {org.phone ? (
+                        <a href={`tel:${org.phone}`} onClick={(e) => e.stopPropagation()}>
+                          {org.phone}
+                        </a>
+                      ) : (
+                        <span style={{ color: "var(--text-faint)" }}>—</span>
+                      )}
+                    </td>
+                    <td className="mono" title={org.contact_email ?? ""}>
+                      {org.contact_email ? (
+                        <a
+                          href={`mailto:${org.contact_email}`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {org.contact_email}
+                        </a>
+                      ) : (
+                        <span style={{ color: "var(--text-faint)" }}>—</span>
+                      )}
+                    </td>
                     <td title={org.top_signal ?? ""} style={{ color: "var(--text-muted)" }}>
                       {org.top_signal ?? "—"}
                     </td>

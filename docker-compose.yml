@@ -88,7 +88,30 @@ services:
     volumes:
       - ./backend:/app
       - ./data:/data
-    command: ["python", "-m", "app.workers.runner"]
+    # Reload on source change in development. uvicorn --reload covers the API;
+    # the worker is a plain process and previously kept running stale code, so
+    # a newly added handler did not exist as far as it was concerned and its
+    # jobs failed as "unknown job type". watchfiles ships with uvicorn[standard].
+    command:
+      - watchfiles
+      - --filter
+      - python
+      - python -m app.workers.runner
+      - app
+    healthcheck:
+      # The worker touches this file from its heartbeat thread. Checking the
+      # process would be useless: watchfiles keeps the container "Up" while
+      # restarting a process that dies immediately.
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os,sys,time;
+          p='/tmp/pra-worker-alive';
+          sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 120 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
     deploy:
       resources:
         limits:

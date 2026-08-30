@@ -75,6 +75,7 @@ class PersonOut(ORMModel):
     confidence: float
     verification_state: str
     linkedin_url: str | None = None
+    phone: str | None = None
     emails: list["EmailOut"] = Field(default_factory=list)
 
 
@@ -106,6 +107,8 @@ class OrganizationSummary(ORMModel):
     buyer_count: int = 0
     evidence_count: int = 0
     top_signal: str | None = None
+    phone: str | None = None
+    contact_email: str | None = None
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
     refresh_due_at: datetime | None = None
@@ -120,6 +123,8 @@ class OrganizationDetail(OrganizationSummary):
     icp_profile_key: str | None = None
     icp_reasons: dict[str, Any] | None = None
     icp_evaluated_at: datetime | None = None
+    phone_country: str | None = None
+    headquarters_address: str | None = None
     identity_confidence: float = 0.0
     refresh_interval_days: int = 30
     dormancy_level: int = 0

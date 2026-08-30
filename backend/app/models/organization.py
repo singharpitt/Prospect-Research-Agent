@@ -77,6 +77,13 @@ class Organization(Base, TimestampMixin):
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     legal_form: Mapped[str | None] = mapped_column(Str64, nullable=True)
 
+    # --- Contact points ---
+    # Resolved values, each backed by evidence like every other attribute.
+    phone: Mapped[str | None] = mapped_column(Str64, nullable=True)
+    phone_country: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    contact_email: Mapped[str | None] = mapped_column(Str255, nullable=True)
+    headquarters_address: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # --- ICP / prioritisation (EDR-005, EDR-007) ---
     icp_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
     icp_profile_key: Mapped[str | None] = mapped_column(Str64, nullable=True)
@@ -142,6 +149,15 @@ class Organization(Base, TimestampMixin):
         ),
         CheckConstraint("merged_into_id IS NULL OR merged_into_id <> id", name="no_self_merge"),
         Index("ix_organizations_work_queue", "status", "priority_score", "refresh_due_at"),
+        # Declared here, not only in raw migration SQL. An index Alembic cannot
+        # see in the metadata is an index autogenerate will happily DROP — which
+        # is exactly what happened, silently removing the trigram support that
+        # entity-resolution candidate generation depends on.
+        Index(
+            "ix_organizations_normalized_name_trgm", "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
     )
 
 
@@ -173,6 +189,11 @@ class OrganizationName(Base, TimestampMixin):
 
     __table_args__ = (
         UniqueConstraint("organization_id", "normalized_name", "name_type"),
+        Index(
+            "ix_organization_names_normalized_name_trgm", "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
     )
 
 

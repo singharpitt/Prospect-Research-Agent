@@ -156,6 +156,49 @@ export default function OrganizationDetail() {
           ) : null}
         </Section>
 
+        <Section title="How to reach them">
+          {!o.phone && !o.contact_email && !o.headquarters_address ? (
+            <Empty>
+              No contact details found yet. They are extracted from the
+              company's own contact and about pages.
+            </Empty>
+          ) : (
+            <dl className="kv">
+              {o.phone ? (
+                <>
+                  <dt>Phone</dt>
+                  <dd>
+                    <a href={`tel:${o.phone}`} className="mono">
+                      {o.phone}
+                    </a>
+                    {o.phone_country ? (
+                      <span style={{ color: "var(--text-faint)", marginLeft: 8 }}>
+                        {flag(o.phone_country)} {o.phone_country}
+                      </span>
+                    ) : null}
+                  </dd>
+                </>
+              ) : null}
+              {o.contact_email ? (
+                <>
+                  <dt>Company mailbox</dt>
+                  <dd>
+                    <a href={`mailto:${o.contact_email}`} className="mono">
+                      {o.contact_email}
+                    </a>
+                  </dd>
+                </>
+              ) : null}
+              {o.headquarters_address ? (
+                <>
+                  <dt>Address</dt>
+                  <dd>{o.headquarters_address}</dd>
+                </>
+              ) : null}
+            </dl>
+          )}
+        </Section>
+
         <Section title={`Domains (${o.domains.length})`}>
           {o.domains.length === 0 ? (
             <Empty>No domains proposed yet.</Empty>
@@ -214,7 +257,9 @@ export default function OrganizationDetail() {
                   <th>Title</th>
                   <th style={{ width: 80 }}>Tier</th>
                   <th>Email</th>
-                  <th style={{ width: 110 }}>Email status</th>
+                  <th style={{ width: 120 }}>Email status</th>
+                  <th style={{ width: 150 }}>Phone</th>
+                  <th style={{ width: 60 }}>Links</th>
                 </tr>
               </thead>
               <tbody>
@@ -225,8 +270,50 @@ export default function OrganizationDetail() {
                     </td>
                     <td title={p.title_raw ?? ""}>{p.title_raw ?? "—"}</td>
                     <td>{p.buyer_tier.replace("_", " ")}</td>
-                    <td className="mono">{p.emails[0]?.address ?? "—"}</td>
-                    <td>{p.emails[0]?.status ?? "—"}</td>
+                    <td className="mono">
+                      {p.emails[0] ? (
+                        <a href={`mailto:${p.emails[0].address}`}>{p.emails[0].address}</a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      {p.emails[0] ? (
+                        <>
+                          {p.emails[0].status}
+                          {p.emails[0].origin === "pattern_inferred" ? (
+                            <span
+                              title="Generated from the company's observed address pattern, not seen directly"
+                              style={{ color: "var(--warn)", marginLeft: 4 }}
+                            >
+                              inferred
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="mono">
+                      {p.phone ? (
+                        <a href={`tel:${p.phone}`}>{p.phone}</a>
+                      ) : o.phone ? (
+                        <a href={`tel:${o.phone}`} title="Company switchboard, not a direct line">
+                          {o.phone}
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      {p.linkedin_url ? (
+                        <a href={p.linkedin_url} target="_blank" rel="noreferrer noopener">
+                          in ↗
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

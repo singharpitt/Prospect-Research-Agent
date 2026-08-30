@@ -215,10 +215,12 @@ def get_queue(db: Session = Depends(get_db)) -> list[QueueStat]:
 
 EXPORT_COLUMNS = [
     "organization_id", "company", "domain", "country", "industry",
-    "employee_count", "icp_score", "icp_tier", "status", "buyer_name",
-    "buyer_title", "buyer_tier", "email", "email_status", "phone",
-    "top_signal", "confidence", "evidence_count", "first_seen_at",
-    "last_seen_at", "evidence_url",
+    "employee_count", "icp_score", "icp_tier", "status",
+    "buyer_name", "buyer_title", "buyer_tier", "buyer_function",
+    "email", "email_status", "email_origin",
+    "phone", "phone_source", "company_email", "company_address",
+    "linkedin_url", "top_signal", "confidence", "evidence_count",
+    "first_seen_at", "last_seen_at", "evidence_url",
 ]
 
 
@@ -308,33 +310,51 @@ def export_prospects(
                 org.employee_count or "", org.icp_score or "",
                 _tier(org.icp_score), str(org.status),
             ]
+            tail = [
+                org.contact_email or "",
+                (org.headquarters_address or "").replace("\n", " "),
+            ]
+            trailer = [
+                signal_text or "", evidence_count,
+                org.first_seen_at or "", org.last_seen_at or "", evidence_url,
+            ]
 
             if not people:
                 # An organization with no buyer yet is still a real prospect
                 # record; omitting it would hide qualified companies from the
                 # export purely because enrichment has not caught up.
                 writer.writerow(
-                    base + ["", "", "", "", "", "", signal_text or "",
-                            org.identity_confidence, evidence_count,
-                            org.first_seen_at or "", org.last_seen_at or "",
-                            evidence_url]
+                    base
+                    + ["", "", "", "", "", "", ""]
+                    + [org.phone or "", "organization" if org.phone else ""]
+                    + tail
+                    + [""]
+                    + [trailer[0], org.identity_confidence, *trailer[1:]]
                 )
             for person in people:
                 email = person.emails[0] if person.emails else None
                 if email and email.address in suppressed_domains:
                     continue
+                # A buyer with no direct line still gets the company's number:
+                # a prospect you cannot reach is not a prospect, and the column
+                # records which of the two it is.
+                phone = person.phone or org.phone or ""
+                phone_source = (
+                    "person" if person.phone else "organization" if org.phone else ""
+                )
                 writer.writerow(
                     base
                     + [
                         person.full_name, person.title_raw or "",
-                        str(person.buyer_tier),
+                        str(person.buyer_tier), person.function or "",
                         email.address if email else "",
                         str(email.status) if email else "",
-                        person.phone or "", signal_text or "",
-                        round(person.confidence, 3), evidence_count,
-                        org.first_seen_at or "", org.last_seen_at or "",
-                        evidence_url,
+                        email.origin if email else "",
                     ]
+                    + [phone, phone_source]
+                    + tail
+                    + [person.linkedin_url or ""]
+                    + [trailer[0], round(person.confidence, 3), *trailer[1:]]
                 )
 
             yield buffer.getvalue()

@@ -40,6 +40,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
@@ -124,7 +125,7 @@ class SourceTrustHistory(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     metrics: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     changed_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default="now()"
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
@@ -262,7 +263,11 @@ class Evidence(Base):
     )
 
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default="now()"
+        # func.now(), never the string "now()". SQLAlchemy renders a plain
+        # string server_default as a quoted *literal*, so the DDL froze the
+        # migration's own clock into the column default and every row inserted
+        # without an explicit value got that same timestamp.
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (

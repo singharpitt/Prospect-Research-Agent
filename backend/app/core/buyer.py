@@ -57,6 +57,8 @@ _FUNCTION_RE = [(name, re.compile(pattern, re.IGNORECASE)) for name, pattern in 
 # while describing someone who is not that person.
 
 DISQUALIFYING_PATTERNS = [
+    # Delivery roles that borrow an ownership word.
+    r"\b(product|process|service|platform|feature|delivery|scrum)\s+owner\b",
     # Support roles that name the executive they support.
     r"\b(executive |personal |administrative )?assistant\b",
     r"\bsecretar(y|ial)\b(?!.*\bcompany secretary\b)",
@@ -98,7 +100,14 @@ TITLE_RULES: list[TitleRule] = [
     # --- Tier 1: owners and the top of the company -----------------------
     _rule(r"\b(co[- ]?)?founder\b", BuyerTier.TIER_1, 1, "founder"),
     _rule(r"\bfounding (partner|member)\b", BuyerTier.TIER_1, 1, "founder"),
-    _rule(r"\b(owner|proprietor|principal owner)\b", BuyerTier.TIER_1, 2, "owner"),
+    # "Owner" means the person who owns the business — not the agile role.
+    # Observed live: "Senior Product Owner" was classified as a Tier 1 owner.
+    _rule(
+        r"(?<!product )(?<!process )(?<!service )(?<!account )(?<!data )(?<!risk )"
+        r"(?<!platform )(?<!feature )(?<!delivery )(?<!technical )"
+        r"\b(owner|proprietor|principal owner)\b",
+        BuyerTier.TIER_1, 2, "owner",
+    ),
     _rule(r"\b(chief executive officer|chief executive|ceo)\b", BuyerTier.TIER_1, 2, "ceo"),
     _rule(r"\bmanaging (director|partner)\b", BuyerTier.TIER_1, 3, "managing director"),
     # A lookbehind, not a lookahead: in "Vice President" the qualifier
@@ -180,7 +189,65 @@ def normalize_title(title: str | None) -> str:
     return text[:255]
 
 
+_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:,|&|\band\b|/|\||–|—)\s*", re.IGNORECASE)
+
+
 def classify_title(
+    title: str | None, *, source_is_registry: bool = False
+) -> TitleClassification:
+    """Classify a title, reading every part of a compound one.
+
+    Real titles routinely stack roles: "VP Engineering, CIO and Co-founder".
+    Classifying only the leading segment reported that person as a Tier 3 VP
+    and lost the fact that they founded the company — the single most valuable
+    thing about them. Each segment is classified and the most senior result
+    wins, since authority is not diluted by also holding a lesser role.
+    """
+    # Segment the *whole* title, not the normalised one. normalize_title cuts
+    # at the first comma to drop a trailing company name, which also discards
+    # "…, CIO and Co-founder". Splitting everything and keeping only the
+    # segments that classify as roles handles both shapes: a company name
+    # simply is not a role and falls out on its own.
+    raw = _WS_RE.sub(" ", str(title or "")).strip().strip("-–—|,")
+    if not raw:
+        return _classify_segment(title, source_is_registry=source_is_registry)
+
+    # Disqualifiers apply to the whole title before it is split. Observed live
+    # on Dropbox's board page: "Former President and CFO of Nielsen" survived
+    # because "Former" sat in one segment and "CFO of Nielsen" in another, so
+    # a board member's previous job at another company became a buyer.
+    for pattern in _DISQUALIFYING_RE:
+        if pattern.search(raw):
+            return TitleClassification(
+                BuyerTier.NON_BUYER, 99, detect_function(raw), None,
+                normalize_title(title), f"disqualified by {pattern.pattern}",
+            )
+
+    segments = [seg for seg in _SEGMENT_SPLIT_RE.split(raw) if seg.strip()]
+    if len(segments) <= 1:
+        return _classify_segment(title, source_is_registry=source_is_registry)
+
+    results = [
+        _classify_segment(segment, source_is_registry=source_is_registry)
+        for segment in segments
+    ]
+    buyers = [r for r in results if r.is_buyer]
+    if not buyers:
+        best = min(results, key=lambda r: r.seniority)
+        # Report the readable form, not whichever segment happened to be tested.
+        best.normalized = normalize_title(title)
+        return best
+
+    best = min(buyers, key=lambda r: r.seniority)
+    best.normalized = normalize_title(title)
+    if best.function is None:
+        # Borrow a function from another segment: "VP Engineering, CIO" is a
+        # technology buyer even if the winning segment was the bare "CIO".
+        best.function = next((r.function for r in results if r.function), None)
+    return best
+
+
+def _classify_segment(
     title: str | None, *, source_is_registry: bool = False
 ) -> TitleClassification:
     """Classify a title by buying authority.

@@ -181,6 +181,65 @@ class TestFalsePositives:
         assert looks_like_person_name(text) is False
 
 
+class TestRealWorldRegressions:
+    # The shape Dropbox's leadership page actually uses: the title and the
+    # opening of the bio are separate text runs inside one element, with no
+    # tag or whitespace between them.
+    GLUED_BIO = """
+    <html><body>
+      <div class="exec">
+        <h3>Will Yoon</h3>
+        <div class="role">Chief Legal Officer<span></span>Will Yoon is our
+        Chief Legal Officer and has led legal since 2019.</div>
+      </div>
+    </body></html>
+    """
+
+    # The shape Dropbox's about page actually uses: name and title together in
+    # one heading, followed by a bio in a sibling element.
+    NAME_AND_TITLE_IN_ONE_ELEMENT = """
+    <html><body>
+      <div class="exec">
+        <h3>Eric Webster, Chief Business Officer</h3>
+        <div>Eric Webster has led the business team since 2021.</div>
+      </div>
+      <div class="exec">
+        <h3>Warren Jenson, Former President and CFO of Nielsen</h3>
+        <div>Warren serves on the board.</div>
+      </div>
+    </body></html>
+    """
+
+    def test_a_name_and_title_in_one_element_are_split(self):
+        people = {p.full_name: p for p in extract_people(self.NAME_AND_TITLE_IN_ONE_ELEMENT)}
+        assert "Eric Webster" in people
+        assert people["Eric Webster"].title == "Chief Business Officer"
+
+    def test_a_bio_is_not_absorbed_into_the_title(self):
+        """Flattening without a separator glued adjacent elements together, so
+        the inline pattern captured the bio as part of the title."""
+        people = {p.full_name: p for p in extract_people(self.NAME_AND_TITLE_IN_ONE_ELEMENT)}
+        for person in people.values():
+            assert len(person.title or "") < 60
+            assert "has led" not in (person.title or "")
+
+    def test_a_board_members_previous_job_elsewhere_is_not_a_buyer(self):
+        """Observed live: "Former President and CFO of Nielsen" survived
+        because "Former" and "CFO" landed in different segments."""
+        names = {p.full_name for p in extract_people(self.NAME_AND_TITLE_IN_ONE_ELEMENT)}
+        assert "Warren Jenson" not in names
+
+    def test_a_title_glued_to_a_bio_does_not_swallow_the_bio(self):
+        """Observed live: titles were stored as
+        "Chief Legal OfficerWill Yoon is our…" with no separator to split on."""
+        people = extract_people(self.GLUED_BIO)
+        assert len(people) == 1
+        person = people[0]
+        assert person.full_name == "Will Yoon"
+        assert person.title == "Chief Legal Officer"
+        assert "is our" not in (person.title or "")
+
+
 class TestTeamPageDiscovery:
     HOMEPAGE = """
     <html><body>

@@ -99,6 +99,11 @@ class Person(Base, TimestampMixin):
             "organization_id", "normalized_name", "title_normalized", name="person_identity"
         ),
         Index("ix_people_buyer_lookup", "organization_id", "buyer_tier", "seniority_rank"),
+        Index(
+            "ix_people_normalized_name_trgm", "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
     )
 
 

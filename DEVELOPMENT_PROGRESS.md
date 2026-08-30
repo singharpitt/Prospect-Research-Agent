@@ -1,35 +1,70 @@
 # Development Progress
 
-One row per feature. "Verified" means an independent review found no material
+One row per feature. **Verified** means an independent review found no material
 defect — passing tests alone is not verification (spec §34).
 
 ---
 
 ## M0 — Foundation
 
-| Feature | Files | Status | Tests | Verified | Commit |
-|---|---|---|---|---|---|
-| Repo scaffold, `.gitignore`, `.env.example` | `.gitignore`, `.env.example` | ✅ done | n/a | ⬜ | — |
-| Docker Compose stack with resource limits | `docker-compose.yml`, `backend/Dockerfile` | ✅ done | manual: build + up | ⬜ | — |
-| Settings / structured logging / DB session | `app/config.py`, `app/logging_setup.py`, `app/db.py` | ✅ done | ⬜ pending | ⬜ | — |
-| Data model — 21 tables | `app/models/*.py` | ✅ done | ⬜ pending | ⬜ | — |
-| Alembic + initial migration + `pg_trgm` | `alembic/`, `alembic/versions/*_initial_schema.py` | ✅ done | manual: upgrade head | ⬜ | — |
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Repo scaffold, secrets hygiene | `.gitignore`, `.env.example` | ✅ | `git check-ignore` | ⬜ |
+| Docker Compose with resource limits | `docker-compose.yml`, `*/Dockerfile` | ✅ | manual build + up | ⬜ |
+| Settings, structured logging, DB session | `app/config.py`, `app/logging_setup.py`, `app/db.py` | ✅ | exercised throughout | ⬜ |
+| Data model — 21 tables | `app/models/*.py` | ✅ | schema-drift suite | ⬜ |
+| Alembic + `pg_trgm` | `alembic/` | ✅ | 11 drift tests | ⬜ |
 
-**Decisions taken:** D-001 (Python), D-002 (Docker), D-003 (Postgres only),
-D-004 (Postgres queue), D-005 (ATS-first discovery), D-006 (VARCHAR enums),
-D-007 (soft reversible merges).
+## M1 — Discovery to qualified organization
 
----
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Normalisation + blocking keys | `app/core/normalize.py` | ✅ | 304 | ⬜ |
+| Shared geography gazetteer | `app/core/geography.py` | ✅ | covered by adapter tests | ⬜ |
+| PostgreSQL job queue | `app/jobq/` | ✅ | 20 | ⬜ |
+| SSRF guard + IP pinning | `app/acquisition/ssrf.py` | ✅ | 52 | ⬜ |
+| Politeness + robots + host health | `app/acquisition/politeness.py` | ✅ | 18 | ⬜ |
+| Safe fetcher | `app/acquisition/http.py` | ✅ | 18 + 6 live | ⬜ |
+| Evidence store (hash dedup) | `app/core/evidence_store.py` | ✅ | via pipeline | ⬜ |
+| Trust-weighted resolution | `app/core/evidence.py` | ✅ | 23 | ⬜ |
+| Source adapter framework | `app/sources/base.py` | ✅ | via adapters | ⬜ |
+| Greenhouse ATS adapter | `app/sources/ats/greenhouse.py` | ✅ | 3 live | ⬜ |
+| Domain inference (D-010) | `app/core/domain_inference.py` | ✅ | via pipeline | ⬜ |
+| Entity resolution | `app/core/resolution.py` | ✅ | 39 | ⬜ |
+| ICP scoring, 200-employee ceiling | `app/core/icp.py` | ✅ | 31 | ⬜ |
+| Worker runner + handlers | `app/workers/` | ✅ | 7 e2e | ⬜ |
+| REST API + CSV export | `app/api/` | ✅ | manual + e2e | ⬜ |
+| Operator UI | `frontend/` | ✅ | typecheck + manual | ⬜ |
 
-## M1 — Slice 1: Source → discovery → organization → API → UI
+## M2 — Buyers and contact data
 
-| Feature | Files | Status | Tests | Verified | Commit |
-|---|---|---|---|---|---|
-| Normalization + blocking keys | `app/core/normalize.py` | ⬜ todo | | | |
-| Postgres job queue | `app/jobq/` | ⬜ todo | | | |
-| Safe HTTP client | `app/acquisition/http.py` | ⬜ todo | | | |
-| Evidence store | `app/core/evidence_store.py` | ⬜ todo | | | |
-| Greenhouse ATS adapter | `app/sources/ats/greenhouse.py` | ⬜ todo | | | |
-| Entity resolution | `app/core/resolution.py` | ⬜ todo | | | |
-| Organizations API | `app/api/organizations.py` | ⬜ todo | | | |
-| Prospect table UI | `frontend/` | ⬜ todo | | | |
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Buyer taxonomy + size policy | `app/core/buyer.py` | ✅ | 49 | ⬜ |
+| People extraction | `app/extraction/people.py` | ✅ | 34 | ⬜ |
+| `buyer.discover` handler | `app/workers/handlers/buyers.py` | ✅ | 8 | ⬜ |
+| Email waterfall | `app/core/email_validation.py` | ✅ | 8 | ⬜ |
+| Email extraction + pattern inference | `app/extraction/emails.py`, `app/workers/handlers/emails.py` | ✅ | 8 | ⬜ |
+| Phone + address extraction (D-015) | `app/extraction/contact.py` | ✅ | live-verified | ⬜ |
+
+## M3 — Operations
+
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Backup + verified restore | `app/ops/backup.py` | ✅ | 16 | ⬜ |
+| Schema-drift guard (D-016) | `tests/integration/test_schema_drift.py` | ✅ | 11 | ⬜ |
+| Worker liveness healthcheck | `app/workers/runner.py`, compose | ✅ | manual | ⬜ |
+| README + operating docs | `README.md` | ✅ | n/a | ⬜ |
+
+## Outstanding
+
+| Item | Why it matters |
+|---|---|
+| Headcount extraction | The ICP's hard criterion is inferred, not observed |
+| SMB-focused discovery | Famous ATS boards are the wrong surface for a ≤200-employee ICP |
+| Companies House officers adapter | Free Tier-1 director data for UK companies |
+| Security review pass | Not yet run end to end |
+| Performance / resource testing | RAM and throughput unmeasured at volume |
+| Independent (Opus) review gate | Required before Production V1 can be declared |
+
+**Decisions taken:** D-001…D-017 (see `DECISIONS.md`).

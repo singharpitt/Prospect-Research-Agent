@@ -204,6 +204,57 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_backup(args: argparse.Namespace) -> int:
+    from app.ops.backup import (
+        create_database_backup,
+        create_evidence_backup,
+        restore_and_verify,
+    )
+
+    with session_scope() as session:
+        database = create_database_backup(session)
+        print(f"database backup: {database.path} ({database.byte_size:,} bytes)")
+        print(f"  sha256 {database.sha256}")
+
+        if not args.database_only:
+            evidence = create_evidence_backup(session)
+            print(f"evidence backup: {evidence.path} ({evidence.byte_size:,} bytes)")
+
+        if args.verify:
+            print("\nverifying by restoring into a scratch database…")
+            ok, message = restore_and_verify(session, database.record_id)
+            print(("  VERIFIED: " if ok else "  FAILED:   ") + message)
+            return 0 if ok else 1
+        print("\nNot restore-verified. Run with --verify to prove it restores.")
+    return 0
+
+
+def cmd_restore_check(args: argparse.Namespace) -> int:
+    """Prove that the most recent database backup actually restores."""
+    from app.models.ops import BackupRecord
+    from app.ops.backup import restore_and_verify
+
+    with session_scope() as session:
+        record = session.execute(
+            select(BackupRecord)
+            .where(
+                BackupRecord.backup_type == "database",
+                BackupRecord.status == "succeeded",
+            )
+            .order_by(BackupRecord.started_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+
+        if record is None:
+            print("no successful database backup to verify", file=sys.stderr)
+            return 1
+
+        print(f"restoring {record.storage_path} into a scratch database…")
+        ok, message = restore_and_verify(session, record.id)
+        print(("VERIFIED: " if ok else "FAILED:   ") + message)
+        return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
@@ -226,6 +277,19 @@ def main(argv: list[str] | None = None) -> int:
 
     stats = sub.add_parser("stats", help="print a summary")
     stats.set_defaults(func=cmd_stats)
+
+    backup = sub.add_parser("backup", help="back up the database and evidence store")
+    backup.add_argument("--database-only", action="store_true")
+    backup.add_argument(
+        "--verify", action="store_true",
+        help="restore into a scratch database to prove the backup works",
+    )
+    backup.set_defaults(func=cmd_backup)
+
+    restore = sub.add_parser(
+        "restore-check", help="prove the latest database backup restores"
+    )
+    restore.set_defaults(func=cmd_restore_check)
 
     args = parser.parse_args(argv)
     return args.func(args)
