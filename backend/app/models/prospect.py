@@ -138,4 +138,25 @@ class Prospect(Base, TimestampMixin):
         ),
         Index("ix_prospects_ranking", "status", "confidence", "icp_score"),
         Index("ix_prospects_org_tier", "organization_id", "buyer_tier"),
+        # Trigram indexes for the operator's free-text search. Without them the
+        # ILIKE '%…%' across these columns is a sequential scan: measured at
+        # 836 ms over 200k prospects, which grows linearly and would be ~8 s at
+        # two million. Declared here rather than in raw migration SQL, because
+        # an index Alembic cannot see is one it will eventually drop (D-016).
+        Index(
+            "ix_prospects_full_name_trgm", "full_name",
+            postgresql_using="gin", postgresql_ops={"full_name": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_prospects_company_name_trgm", "company_name",
+            postgresql_using="gin", postgresql_ops={"company_name": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_prospects_email_trgm", "email_address",
+            postgresql_using="gin", postgresql_ops={"email_address": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_prospects_title_trgm", "title",
+            postgresql_using="gin", postgresql_ops={"title": "gin_trgm_ops"},
+        ),
     )

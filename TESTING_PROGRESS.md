@@ -77,11 +77,27 @@ observed **actual** result — "should work" is not a result.
 
 ## Performance / resource tests
 
+Measured 2026-08-30 against a synthetic dataset of **200,038 prospects /
+40,023 organizations / 200,038 people** (277 MB), on the 24 GB dev machine.
+
 | # | Scenario | Expected | Actual | Result |
 |---|---|---|---|---|
-| P-1 | Sustained crawl for 30 min | worker RSS under its 2 GB limit | | ⬜ |
-| P-2 | 100k organizations | prospect list under 300 ms | | ⬜ |
-| P-3 | Whole stack idle | total RAM well under 24 GB | | ⬜ |
+| P-1 | Whole stack idle | well under the 24 GB ceiling | 567 MiB across four containers | ✅ |
+| P-2 | Prospect list, 200k rows | < 300 ms | 132 ms | ✅ |
+| P-3 | Filtered + sorted list (status, country, tier, confidence) | < 300 ms | 134 ms | ✅ |
+| P-4 | Deep pagination (offset 150,000) | < 500 ms | 278 ms | ✅ |
+| P-5 | Dashboard `/api/stats` | < 300 ms | 127 ms | ✅ |
+| P-6 | Organization list, 40k rows | < 300 ms | 267 ms | ✅ |
+| P-7 | Free-text search, selective term | index-backed, not a scan | BitmapOr over four trigram indexes, **0.19 ms** | ✅ |
+| P-8 | Peak RAM under 200k rows | each container inside its limit | db 463 MiB / 2 GB; api 111 MiB / 1.5 GB; worker 91 MiB / 2 GB | ✅ |
+| P-9 | Sustained crawl for 30 min | worker RSS stays inside its limit | | ⬜ |
+
+**Note on P-7.** An initial measurement showed 836 ms and looked like a missing
+index. It was a benchmark artefact: every synthetic row carried near-identical
+text, so any search term matched a large fraction of the table and the planner
+correctly preferred a sequential scan. `EXPLAIN ANALYZE` on a selective term
+confirms the trigram indexes are used. The indexes were added regardless — the
+original query had no index support at all, and real data is selective.
 
 ## Live-network tests
 

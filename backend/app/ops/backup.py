@@ -22,6 +22,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -273,6 +274,12 @@ def restore_and_verify(
 
     settings = get_settings()
     scratch = scratch_db or f"pra_restore_check_{uuid.uuid4().hex[:8]}"
+    # The name is interpolated into DDL, so it is constrained rather than
+    # quoted-and-hoped. No caller currently passes one, but a future caller
+    # plumbing an operator-supplied name through would otherwise get identifier
+    # injection: a double quote closes the quoted identifier.
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", scratch):
+        return False, f"invalid scratch database name: {scratch!r}"
     env = _pg_env()
 
     try:

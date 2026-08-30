@@ -34,7 +34,12 @@ from selectolax.parser import HTMLParser, Node
 
 from app.core.buyer import BuyerCandidate, classify_title, normalize_title
 from app.core.geography import CITY_COUNTRY
-from app.core.normalize import normalize_person_name
+from app.core.normalize import (
+    canonical_url,
+    normalize_hostname,
+    normalize_person_name,
+    registrable_domain,
+)
 
 EXTRACTOR_VERSION = "1"
 
@@ -307,12 +312,41 @@ def _walk_json(node, depth: int = 0):
             yield from _walk_json(item, depth + 1)
 
 
+def safe_profile_url(href: str | None) -> str | None:
+    """Return an http(s) LinkedIn profile URL, or None.
+
+    A substring test is not enough. ``javascript:fetch(...)//linkedin.com/in/x``
+    contains "linkedin.com/in/", and this value is later rendered as an ``href``
+    in the operator UI — an origin whose dev-server proxy attaches the operator
+    bearer token to every API request. A scheme check here is the difference
+    between provenance and a script-execution sink, so the URL is canonicalised
+    (which rejects every non-HTTP scheme) and its host is checked properly
+    rather than by substring.
+    """
+    if not href or not isinstance(href, str):
+        return None
+
+    canonical = canonical_url(href)
+    if not canonical:
+        return None
+
+    host = normalize_hostname(canonical)
+    registrable = registrable_domain(host)
+    if registrable != "linkedin.com":
+        return None
+    if "/in/" not in canonical:
+        return None
+
+    return canonical[:500]
+
+
 def _linkedin_from(entity: dict) -> str | None:
     same_as = entity.get("sameAs")
     urls = same_as if isinstance(same_as, list) else [same_as] if same_as else []
     for url in urls:
-        if isinstance(url, str) and "linkedin.com/in/" in url:
-            return url[:500]
+        validated = safe_profile_url(url) if isinstance(url, str) else None
+        if validated:
+            return validated
     return None
 
 
@@ -572,9 +606,9 @@ def _linkedin_near(node: Node) -> str | None:
     if container is None:
         return None
     for anchor in container.css("a"):
-        href = anchor.attributes.get("href") or ""
-        if "linkedin.com/in/" in href:
-            return href[:500]
+        validated = safe_profile_url(anchor.attributes.get("href"))
+        if validated:
+            return validated
     return None
 
 

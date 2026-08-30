@@ -66,3 +66,41 @@ export function flag(code: string | null | undefined): string {
     ...[...code.toUpperCase()].map((c) => base + c.charCodeAt(0) - 65),
   );
 }
+
+/**
+ * Make a database-derived URL safe to put in an `href`.
+ *
+ * Returns undefined for anything that is not http(s). React does **not** block
+ * `javascript:` URLs — it warns in development and sets the attribute anyway —
+ * and every URL on these pages was read off a page the crawler visited, so it
+ * is attacker-influenceable by definition. This origin is also the one whose
+ * dev-server proxy attaches the operator's bearer token to every API request,
+ * so a script running here is fully authenticated without ever seeing the
+ * token. The backend validates at ingest; this is the second line, at the
+ * point where the value actually becomes a navigation.
+ */
+export function safeHref(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  // Deliberately an allow-list on the literal prefix rather than a parse:
+  // `new URL()` resolves relative inputs against the current page, which would
+  // quietly turn "javascript:..." handling into a same-origin navigation.
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/** `mailto:` for an address that actually looks like one. */
+export function safeMailto(address: string | null | undefined): string | undefined {
+  if (!address) return undefined;
+  const trimmed = address.trim();
+  if (!/^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/.test(trimmed)) return undefined;
+  return `mailto:${encodeURIComponent(trimmed)}`;
+}
+
+/** `tel:` for a normalised phone number. Numbers are stored in E.164. */
+export function safeTel(phone: string | null | undefined): string | undefined {
+  if (!phone) return undefined;
+  const trimmed = phone.trim();
+  if (!/^\+?[0-9][0-9 ()\-.]{4,24}$/.test(trimmed)) return undefined;
+  return `tel:${trimmed.replace(/[^+0-9]/g, "")}`;
+}

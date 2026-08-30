@@ -37,6 +37,11 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     api_token: str = ""
+    #: Serve the API without any credential. Must be set deliberately — an
+    #: empty API_TOKEN alone is treated as misconfiguration, not as consent,
+    #: because a blanked token during a rotation would otherwise expose the
+    #: whole contact database to anything that can reach the port.
+    allow_unauthenticated: bool = False
     cors_origins: str = "http://localhost:5173"
 
     # --- Acquisition / crawl safety ---
@@ -79,18 +84,21 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     def require_secrets(self) -> None:
-        """Fail fast in production if a secret was left at its empty default."""
-        if self.app_env != "production":
-            return
-        missing = [
-            name
-            for name in ("postgres_password", "api_token")
-            if not getattr(self, name)
-        ]
+        """Fail fast if a secret was left at its empty default.
+
+        The API token is checked in *every* environment, not only production:
+        the development default is what a local deployment actually runs, and
+        an unauthenticated API serving real contact data is a breach regardless
+        of what the environment is called. Opting out requires
+        ALLOW_UNAUTHENTICATED, which is explicit and greppable.
+        """
+        missing: list[str] = []
+        if not self.api_token and not self.allow_unauthenticated:
+            missing.append("API_TOKEN (or set ALLOW_UNAUTHENTICATED=true)")
+        if self.app_env == "production" and not self.postgres_password:
+            missing.append("POSTGRES_PASSWORD")
         if missing:
-            raise RuntimeError(
-                f"Refusing to start in production without: {', '.join(missing)}"
-            )
+            raise RuntimeError(f"Refusing to start without: {', '.join(missing)}")
 
 
 @lru_cache

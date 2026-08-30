@@ -15,7 +15,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { api, type ProspectListResponse, type ProspectSummary } from "../lib/api";
-import { ago, absolute, flag, num, percent } from "../lib/format";
+import { absolute, ago, flag, num, percent, safeMailto, safeTel } from "../lib/format";
 import { Empty, ErrorBox, Loading, Pill, Score } from "../components/primitives";
 
 const PAGE_SIZE = 100;
@@ -240,7 +240,7 @@ export default function Prospects() {
                     <td style={{ color: "var(--text-muted)" }}>{p.size_band ?? "—"}</td>
                     <td className="mono" title={p.email_address ?? ""}>
                       {p.email_address ? (
-                        <a href={`mailto:${p.email_address}`} onClick={(e) => e.stopPropagation()}>
+                        <a href={safeMailto(p.email_address)} onClick={(e) => e.stopPropagation()}>
                           {p.email_address}
                         </a>
                       ) : (
@@ -268,7 +268,7 @@ export default function Prospects() {
                     </td>
                     <td className="mono">
                       {p.phone ? (
-                        <a href={`tel:${p.phone}`} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
+                        <a href={safeTel(p.phone)} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
                       ) : "—"}
                     </td>
                     <td className="num">

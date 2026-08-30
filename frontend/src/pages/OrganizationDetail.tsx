@@ -17,7 +17,7 @@ import {
   type OrganizationDetail as OrgDetail,
   type Paginated,
 } from "../lib/api";
-import { ago, absolute, flag, num, percent } from "../lib/format";
+import { absolute, ago, flag, num, percent, safeHref, safeMailto, safeTel } from "../lib/format";
 import {
   Empty,
   ErrorBox,
@@ -83,7 +83,7 @@ export default function OrganizationDetail() {
           {o.primary_domain ? (
             <a
               className="mono"
-              href={`https://${o.primary_domain}`}
+              href={safeHref(`https://${o.primary_domain}`)}
               target="_blank"
               rel="noreferrer noopener"
             >
@@ -168,7 +168,7 @@ export default function OrganizationDetail() {
                 <>
                   <dt>Phone</dt>
                   <dd>
-                    <a href={`tel:${o.phone}`} className="mono">
+                    <a href={safeTel(o.phone)} className="mono">
                       {o.phone}
                     </a>
                     {o.phone_country ? (
@@ -183,7 +183,7 @@ export default function OrganizationDetail() {
                 <>
                   <dt>Company mailbox</dt>
                   <dd>
-                    <a href={`mailto:${o.contact_email}`} className="mono">
+                    <a href={safeMailto(o.contact_email)} className="mono">
                       {o.contact_email}
                     </a>
                   </dd>
@@ -272,7 +272,7 @@ export default function OrganizationDetail() {
                     <td>{p.buyer_tier.replace("_", " ")}</td>
                     <td className="mono">
                       {p.emails[0] ? (
-                        <a href={`mailto:${p.emails[0].address}`}>{p.emails[0].address}</a>
+                        <a href={safeMailto(p.emails[0].address)}>{p.emails[0].address}</a>
                       ) : (
                         "—"
                       )}
@@ -296,9 +296,9 @@ export default function OrganizationDetail() {
                     </td>
                     <td className="mono">
                       {p.phone ? (
-                        <a href={`tel:${p.phone}`}>{p.phone}</a>
+                        <a href={safeTel(p.phone)}>{p.phone}</a>
                       ) : o.phone ? (
-                        <a href={`tel:${o.phone}`} title="Company switchboard, not a direct line">
+                        <a href={safeTel(o.phone)} title="Company switchboard, not a direct line">
                           {o.phone}
                         </a>
                       ) : (
@@ -307,7 +307,7 @@ export default function OrganizationDetail() {
                     </td>
                     <td>
                       {p.linkedin_url ? (
-                        <a href={p.linkedin_url} target="_blank" rel="noreferrer noopener">
+                        <a href={safeHref(p.linkedin_url)} target="_blank" rel="noreferrer noopener">
                           in ↗
                         </a>
                       ) : (
@@ -471,7 +471,7 @@ export default function OrganizationDetail() {
                   {e.source_url ? (
                     <div style={{ marginTop: 3 }}>
                       <a
-                        href={e.source_url}
+                        href={safeHref(e.source_url)}
                         target="_blank"
                         rel="noreferrer noopener"
                         style={{ fontSize: 'var(--fs-small)' }}

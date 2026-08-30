@@ -14,7 +14,7 @@ import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { api, type ProspectDetail as Detail, type ProspectEvidence } from "../lib/api";
-import { ago, absolute, flag, num, percent } from "../lib/format";
+import { absolute, ago, flag, num, percent, safeHref, safeMailto, safeTel } from "../lib/format";
 import {
   Empty, ErrorBox, Loading, Pill, Section, VerificationPill,
 } from "../components/primitives";
@@ -49,7 +49,7 @@ function EvidenceList({ rows, empty }: { rows: ProspectEvidence[]; empty: string
           </div>
           {e.source_url ? (
             <div style={{ marginTop: 3 }}>
-              <a href={e.source_url} target="_blank" rel="noreferrer noopener"
+              <a href={safeHref(e.source_url)} target="_blank" rel="noreferrer noopener"
                  style={{ fontSize: "var(--fs-small)" }}>
                 {e.source_url.slice(0, 72)} ↗
               </a>
@@ -130,7 +130,7 @@ export default function ProspectDetail() {
                     {p.emails.map((e) => (
                       <tr key={e.address}>
                         <td className="mono">
-                          <a href={`mailto:${e.address}`}>{e.address}</a>
+                          <a href={safeMailto(e.address)}>{e.address}</a>
                         </td>
                         <td>{e.status}</td>
                         <td>
@@ -150,10 +150,10 @@ export default function ProspectDetail() {
                 </table>
               ) : null}
               <dl className="kv">
-                {p.phone ? (<><dt>Phone</dt><dd><a href={`tel:${p.phone}`} className="mono">{p.phone}</a></dd></>) : null}
+                {p.phone ? (<><dt>Phone</dt><dd><a href={safeTel(p.phone)} className="mono">{p.phone}</a></dd></>) : null}
                 {p.linkedin_url ? (
                   <><dt>LinkedIn</dt>
-                    <dd><a href={p.linkedin_url} target="_blank" rel="noreferrer noopener">{p.linkedin_url}</a></dd></>
+                    <dd><a href={safeHref(p.linkedin_url)} target="_blank" rel="noreferrer noopener">{p.linkedin_url}</a></dd></>
                 ) : null}
                 {p.company_email ? (<><dt>Company mailbox</dt><dd className="mono">{p.company_email}</dd></>) : null}
                 {p.company_address ? (<><dt>Address</dt><dd>{p.company_address}</dd></>) : null}
@@ -167,7 +167,7 @@ export default function ProspectDetail() {
             <dt>Company</dt>
             <dd><Link to={`/organizations/${p.organization_id}`}>{p.company_name}</Link></dd>
             <dt>Domain</dt>
-            <dd>{p.domain ? <a href={`https://${p.domain}`} target="_blank" rel="noreferrer noopener" className="mono">{p.domain} ↗</a> : "—"}</dd>
+            <dd>{p.domain ? <a href={safeHref(`https://${p.domain}`)} target="_blank" rel="noreferrer noopener" className="mono">{p.domain} ↗</a> : "—"}</dd>
             <dt>Industry</dt><dd>{p.industry ?? "—"}</dd>
             <dt>Size</dt><dd>{p.size_band ?? "unknown"}{p.employee_count ? ` · ${num(p.employee_count)} employees` : ""}</dd>
             <dt>ICP score</dt><dd>{p.icp_score ?? "—"}</dd>

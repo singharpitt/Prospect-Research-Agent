@@ -12,7 +12,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
 import { api, type OrganizationSummary, type Paginated } from "../lib/api";
-import { ago, absolute, flag, num } from "../lib/format";
+import { absolute, ago, flag, num, safeMailto, safeTel } from "../lib/format";
 import { Empty, ErrorBox, Loading, Score, StatusPill } from "../components/primitives";
 
 const PAGE_SIZE = 100;
@@ -213,7 +213,7 @@ export default function Organizations() {
                     <td className="num">{org.buyer_count || "—"}</td>
                     <td className="mono">
                       {org.phone ? (
-                        <a href={`tel:${org.phone}`} onClick={(e) => e.stopPropagation()}>
+                        <a href={safeTel(org.phone)} onClick={(e) => e.stopPropagation()}>
                           {org.phone}
                         </a>
                       ) : (
@@ -223,7 +223,7 @@ export default function Organizations() {
                     <td className="mono" title={org.contact_email ?? ""}>
                       {org.contact_email ? (
                         <a
-                          href={`mailto:${org.contact_email}`}
+                          href={safeMailto(org.contact_email)}
                           onClick={(e) => e.stopPropagation()}
                         >
                           {org.contact_email}

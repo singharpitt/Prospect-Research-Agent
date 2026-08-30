@@ -27,13 +27,17 @@ def require_token(
     contact data in it.
     """
     if not settings.api_token:
-        if settings.app_env == "production":
-            # Fail closed. An unset token in production must not mean "open".
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="API_TOKEN is not configured",
-            )
-        return "development"
+        if settings.allow_unauthenticated:
+            # An explicit, greppable opt-in. Nothing else grants access.
+            return "unauthenticated"
+        # Fail closed in every environment. An empty token is misconfiguration
+        # — most likely a rotation that was left half-finished — and treating
+        # it as consent would serve the entire contact database to anything
+        # that can reach the port.
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="API_TOKEN is not configured and ALLOW_UNAUTHENTICATED is not set",
+        )
 
     if credentials is None or not credentials.credentials:
         raise HTTPException(
