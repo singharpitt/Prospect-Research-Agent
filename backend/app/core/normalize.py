@@ -270,15 +270,25 @@ def canonical_url(url: str | None) -> str:
     if not host:
         return ""
 
-    # Drop the port when it is the scheme default.
-    port = parts.port
+    # Drop the port when it is the scheme default. `parts.port` re-parses the
+    # authority and raises on a malformed one — "example.comtel:+1877..." comes
+    # from concatenating a `tel:` href onto a base URL — and this function is
+    # required to be total, so the failure is absorbed rather than propagated.
+    try:
+        port = parts.port
+    except ValueError:
+        return ""
     netloc = host
     if port and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
         netloc = f"{host}:{port}"
 
+    # The trailing slash is kept. It looks like noise, and stripping it does
+    # tighten deduplication, but the path belongs to the server's namespace and
+    # is not ours to rewrite: scandit.com/company/ 308-redirects to itself with
+    # the slash restored, so a canonicaliser that removes it turns every fetch
+    # of that site into a redirect loop and the whole host becomes unreachable.
+    # Occasionally storing one page under two URLs is much cheaper than that.
     path = parts.path or "/"
-    if len(path) > 1 and path.endswith("/"):
-        path = path.rstrip("/")
 
     query_pairs = [
         (k, v)

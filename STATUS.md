@@ -1,6 +1,6 @@
 # System Status — Prospect Research Agent
 
-**Last updated:** 2026-08-30
+**Last updated:** 2026-08-31
 **Verdict: Production V1 is NOT complete.**
 
 ---
@@ -31,15 +31,15 @@ subscription is a dependency.
 | PostgreSQL 17 | Up · healthy | localhost:5434 |
 
 ```bash
-docker compose up -d                                   # start everything
-docker compose run --rm api python -m app.cli stats    # quick summary
+docker compose up -d                                     # start everything
+docker compose run --rm api python -m app.cli stats      # quick summary
+docker compose run --rm api python -m app.cli contact-gaps   # why buyers are unreachable
 docker compose run --rm api python -m app.cli backup --verify
 ```
 
 **To see the data:** UI → *Prospects* (one row per person). Click any row for
 the full chain: person → role → organization → contact → evidence →
-confidence → source. Export via the CSV button or
-`/api/export/prospects.csv`.
+confidence → source. Export via the CSV button or `/api/export/prospects.csv`.
 
 ---
 
@@ -47,77 +47,109 @@ confidence → source. Export via the CSV button or
 
 ```
  23  organizations discovered
- 26  domains verified
- 19  organizations qualified
- 38  buyers identified
-  4  contacts found          (1 attached to a specific person)
+ 36  domains verified
+ 17  organizations qualified
+ 32  buyers identified
 ──────────────────────────────
-  1  ACCEPTED PROSPECT
- 37  missing contact
+  5  ACCEPTED PROSPECTS
+ 27  missing contact
   0  insufficient evidence
 ```
 
-**Read the ratio, not the headline.** Buyer discovery works — 38 real
-decision makers found. **Contact acquisition is the bottleneck**: 37 of them
-have no way to reach them, so they are not prospects.
+**Read the ratio, not the headline.** Buyer discovery works — 32 real decision
+makers found. **Contact acquisition is the bottleneck**, and section 3 now says
+why for every one of the 27.
 
-`missing_contact` is a measurable work queue, which is the point. Before the
-prospect layer existed, those 38 people were invisible and the system reported
-success on companies alone.
+### The five that work, end to end
 
-### The one that works, end to end
+| Person | Organization | Contact | How it was obtained |
+|---|---|---|---|
+| Jason Fried | 37Signals | `jason@basecamp.com` | observed on a sibling domain |
+| Jeremy Keith | Clearleft | `jeremy@adactio.com` | company page → personal site |
+| Chris How | Clearleft | `chrishow101@gmail.com` | personal site |
+| Louise Ash | Clearleft | `louise.ash@clearleft.com` | observed on site |
+| Richard Rutter | Clearleft | booking link | `calendar.app.google/…` |
 
-```
-operator domain list
-  → 37Signals                     organization discovered
-  → 37signals.com                 domain verified over HTTP
-  → ICP qualified                 size recorded as a band, not used as a gate
-  → Jason Fried                   buyer discovered
-  → Co-founder & CEO              Tier 1, 90% ICP fit
-  → jason@basecamp.com            OBSERVED (not inferred), deliverable
-  → 4 evidence rows               every claim traceable to a URL
-  → ACCEPTED PROSPECT             57% confidence
-  → UI · API · CSV export
-```
+Not one was produced by guessing an address pattern.
 
 ---
 
-## 3. Source yield — the metric that decides where budget goes
+## 3. Why the other 27 are unreachable — measured, not assumed
 
-Attributed to the source that **discovered** each organization, computed live.
+`contact-gaps` runs the diagnosis over every buyer without a usable contact.
 
-| Source | Kind | Orgs | Qualified | Buyers | Contacts | **Accepted** |
-|---|---|---|---|---|---|---|
-| `greenhouse` | ATS | 13 | 10 | 14 | **0** | **0** |
-| `operator_list` | manual | 10 | 9 | 24 | 1 | **1** |
-| `company_site` | enrichment | — | — | — | — | — |
+| Gap | N | Share | Would more work help? |
+|---|---|---|---|
+| `no_public_contact` | 26 | 96% | **No.** Every free strategy ran and found nothing |
+| `pattern_undetermined` | 1 | 4% | Yes — one more observed address at that domain |
+
+**This is the finding, and it is uncomfortable.** These companies do not
+publish personal contact details anywhere on their own sites — not on team,
+about, author or contact pages. Crawling harder is not the answer.
+
+**The claim was audited, not trusted.** 96% terminal is convenient enough to be
+suspicious, so every stored page of every qualified organization was re-scanned
+for anything address-shaped missing from the database. Nine candidates
+surfaced; all nine were correctly excluded — a Mastodon handle, retina image
+filenames (`construction-hero@2x.jpg`), documentation placeholders
+(`jane.diaz@stripe.com`), and two role mailboxes. **No real personal address had
+been dropped.** (D-034)
+
+### The contact waterfall
+
+Ordered by evidence strength, stopping as soon as it is confident enough.
+Budget: 5 requests per person.
+
+| Strategy | Requests | Max confidence |
+|---|---|---|
+| `stored_pages` — pages already fetched | 0 | 0.90 |
+| `person_page` — the company's per-person page | ≤2 | 0.90 |
+| `personal_site` — the site that page links to | ≤3 | 0.85 |
+| `domain_pattern` — inference from ≥2 observed addresses | 0 | **0.50** |
+
+The pattern strategy is capped low on purpose: an inferred address is an
+inference, and is never labelled verified. **No SMTP probing is performed and
+none is claimed.**
+
+What actually works is the third row. A company's per-person page links the
+person's own site, and people publish an address there because they want to be
+reached: `clearleft.com/about/team/jeremy-keith` → `adactio.com` →
+`jeremy@adactio.com`.
+
+---
+
+## 4. Source yield — the metric that decides where effort goes
+
+| Source | Kind | Orgs | Qualified | Buyers | **Accepted** |
+|---|---|---|---|---|---|
+| `operator_list` | manual | 10 | 7 | 20 | **5** |
+| `greenhouse` | ATS | 13 | 10 | 12 | **0** |
 
 **The finding this table exists to show:** Greenhouse discovers companies and
 finds buyers, then produces **zero** contacts and therefore zero prospects.
 Famous ATS boards are large companies that do not publish employee contact
-details. The operator list — smaller companies — is the only source that has
-produced a prospect.
+details. Every accepted prospect came from the smaller-company list.
 
-`company_site` shows nothing because it is an enrichment source: it crawls
-organizations others discovered rather than discovering any itself.
+The conclusion is about **sourcing**, not scoring: the discovery surface is
+wrong for a product whose output is a reachable person.
 
 ---
 
-## 4. Build
+## 5. Build
 
 | | |
 |---|---|
-| Backend | 59 files · ~14,400 lines |
-| Tests | 19 files · ~4,800 lines · **784 passing** |
+| Backend | 62 files · ~16,200 lines |
+| Tests | 21 files · ~5,400 lines · **903 passing** |
 | Frontend | 14 files · ~3,300 lines |
 | Database | 23 tables |
-| Evidence | 299 rows · 202 raw documents · 180 MB |
-| Decisions documented | 25 (D-001…D-025) |
-| Commits | 14 · **13 unpushed** |
+| Evidence | 322 rows · 365 raw documents · 48 MB |
+| Decisions documented | 34 (D-001…D-034) |
+| Commits | 18 · **all unpushed** |
 
 ---
 
-## 5. Gates
+## 6. Gates
 
 | Gate | State | Detail |
 |---|---|---|
@@ -125,8 +157,8 @@ organizations others discovered rather than discovering any itself.
 | Performance | ✅ | 200k prospects: list 132 ms, search 0.19 ms, 567 MiB idle |
 | Backup — database | ✅ | restore **proven** into a scratch DB with row-count checks |
 | Backup — evidence archive | ⚠️ | created and hashed, never restore-tested |
-| Data-quality review | ⬜ | not run |
-| Independent review | ⬜ | not run |
+| Data-quality review | 🔶 | contact claim audited (§3); full review not run |
+| Independent review | ⬜ | **not run — mandatory before V1** |
 
 ### Security findings, fixed
 
@@ -142,36 +174,61 @@ organizations others discovered rather than discovering any itself.
 
 ---
 
-## 6. What is not done
+## 7. Recent defects worth naming
 
-| Gap | Why it matters |
-|---|---|
-| **Contact acquisition** | 37 buyers unreachable — the primary blocker |
-| **Headcount observed, not inferred** | The ICP's own criterion is still a proxy |
-| SMB-focused discovery | ATS boards yield buyers but no contacts |
-| Companies House officers | Free Tier-1 director data for UK companies |
-| Evidence restore test | An untested backup is not a verified backup |
-| Data-quality + independent review | Mandatory before V1 can be declared |
+**The canonicaliser made whole sites unreachable.** (D-032) `canonical_url`
+stripped trailing slashes, which deduplicates well. `scandit.com` answers
+`/company` with a 308 back to `/company/`; we re-stripped the slash every hop,
+the two never converged, and the fetch died on "exceeded 5 redirects" — looking
+exactly like the site blocking us. The path belongs to the server, so the
+canonicaliser stopped rewriting it. Re-running discovery recovered **37 pages
+and 5 buyers** that had never been reachable at all.
 
-**Currently being worked on:** contact acquisition — the 37 `missing_contact`
-records are the number holding the product back.
+**A `tel:` href crashed a function required to be total.** Concatenating
+`tel:+18779762687` onto a base URL produced `https://thoughtbot.comtel:+1877…`,
+whose authority does not parse, and `canonical_url` raised — killing the
+person-page strategy for every Thoughtbot buyer with a bare `(failed)` in the
+evidence. Both the parse and the caller are fixed, and the hostile-input corpus
+now contains the shape.
+
+**Off-site pages were stored under the organization.** `twitch.tv` pages
+fetched while following a personal-site link were saved against Thoughtbot,
+where buyer mining would have attributed Twitch staff to Thoughtbot. Stored
+documents are now filtered to the organization's own registrable domains.
 
 ---
 
-## 7. Git
+## 8. What is not done
 
-**13 commits unpushed.** Nothing has been pushed to
+| Gap | Why it matters |
+|---|---|
+| **SMB-focused discovery** | §4 shows the current surface produces buyers but no contacts. This is now the top lever, ahead of more crawling |
+| **Headcount observed, not inferred** | The ICP's own criterion is still a proxy |
+| Companies House officers | Free Tier-1 director data for UK companies |
+| Evidence restore test | An untested backup is not a verified backup |
+| Independent review | Mandatory before V1 can be declared. 903 passing tests are not a substitute |
+
+**What changed in the ranking:** contact acquisition was the top gap. It has
+been built, measured, and its remaining failures diagnosed to a terminal state
+that more engineering cannot move (§3). The bottleneck has therefore shifted
+upstream to **which companies we discover in the first place**.
+
+---
+
+## 9. Git
+
+**18 commits, none pushed** to
 `git@github.com:singharpitt/Prospect-Research-Agent.git`.
 
-Held deliberately: the corrective audit is not finished, and git history is not
+Held deliberately: the independent review has not run, and git history is not
 evidence that an implementation is complete.
 
 ---
 
 ## Reading this file
 
-Sections 1–4 are measured from the live database and container state each time
-status is requested. Sections 5–7 are judgements kept alongside them.
+Sections 1–5 are measured from the live database and container state each time
+status is requested. Sections 6–9 are judgements kept alongside them.
 
 If a number here disagrees with the running system, the system is right and
 this file is stale — ask for a status refresh.

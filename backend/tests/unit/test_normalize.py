@@ -43,6 +43,13 @@ HOSTILE_INPUTS = [
     "", " ", None, "\n\t", "...", "-", "@", "://", "a" * 300,
     "Ünïcödé Ltd", "ACME  &  CO", "https://x.com/a?b=1#c", "127.0.0.1",
     "münchen.de", "UPPER.CASE.COM", "trailing.dot.com.", "a..b.com",
+    # A base URL concatenated with a non-http href. The authority parses as
+    # host:port and the port is not an integer — this raised out of
+    # canonical_url in production, from a tel: link on a team page.
+    "https://example.comtel:+18779762687",
+    "https://example.com:notaport/x",
+    "https://example.com:99999999/x",
+    "https://example.commailto:a@b.com",
 ]
 
 
@@ -208,8 +215,15 @@ class TestCanonicalUrl:
         assert canonical_url("http://acme.com:80/x") == "http://acme.com/x"
         assert canonical_url("https://acme.com:8443/x") == "https://acme.com:8443/x"
 
-    def test_trailing_slash_removed_except_at_root(self):
-        assert canonical_url("https://acme.com/jobs/") == "https://acme.com/jobs"
+    def test_trailing_slash_is_preserved(self):
+        """This test asserted the opposite until a live crawl disproved it.
+
+        Stripping the slash deduplicates a little better and costs entire
+        hosts: a server that 308s /jobs back to /jobs/ never converges with a
+        client that keeps removing it.
+        """
+        assert canonical_url("https://acme.com/jobs/") == "https://acme.com/jobs/"
+        assert canonical_url("https://acme.com/jobs") == "https://acme.com/jobs"
         assert canonical_url("https://acme.com/") == "https://acme.com/"
 
     def test_bare_host_gets_https(self):
@@ -277,3 +291,18 @@ class TestCountryCode:
 def test_strip_accents_preserves_non_latin_without_crashing():
     assert strip_accents("café") == "cafe"
     assert isinstance(strip_accents("東京"), str)
+
+
+def test_canonical_url_preserves_a_trailing_slash():
+    """A slash-canonical server redirects to itself without this.
+
+    scandit.com/company/ answers /company with a 308 back to /company/. If the
+    canonicaliser strips the slash on every hop the two never converge, the
+    fetch dies on "exceeded 5 redirects", and the site is unreachable for
+    reasons that look like the site's fault.
+    """
+    assert canonical_url("https://scandit.com/company/") == "https://scandit.com/company/"
+    assert canonical_url("https://scandit.com/company") == "https://scandit.com/company"
+    # The root keeps its single slash rather than growing an empty segment.
+    assert canonical_url("https://scandit.com") == "https://scandit.com/"
+    assert canonical_url("https://scandit.com/") == "https://scandit.com/"

@@ -256,6 +256,18 @@ def fetch(
                 if not location:
                     raise FetchError("redirect response without a Location header")
                 next_url = str(httpx.URL(current_url).join(location))
+                if next_url in redirect_chain or next_url == current_url:
+                    # A cycle will never resolve, so spending the remaining
+                    # hops on it wastes this host's politeness budget and looks
+                    # like hammering. Naming the cycle also beats reporting
+                    # "exceeded N redirects", which reads as the site's fault
+                    # when it is usually ours: the loop that exposed this came
+                    # from our own canonicaliser stripping a trailing slash the
+                    # server kept restoring.
+                    raise FetchError(
+                        f"redirect cycle: {current_url} -> {next_url}",
+                        permanent=True,
+                    )
                 redirect_chain.append(current_url)
                 current_url = next_url
                 continue

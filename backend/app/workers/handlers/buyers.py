@@ -23,7 +23,11 @@ from app.acquisition.http import FetchError, fetch
 from app.core import evidence as ev
 from app.core.buyer import BuyerCandidate, policy_for_size, select_buyers
 from app.core.evidence_store import store_fetch_result
-from app.core.normalize import normalize_person_name, split_person_name
+from app.core.normalize import (
+    normalize_person_name,
+    registrable_domain,
+    split_person_name,
+)
 from app.extraction.contact import (
     ContactDetails,
     extract_contact_details,
@@ -302,14 +306,35 @@ def _absorb_stored_documents(
     from app.core.evidence_store import read_document
     from app.models.evidence import RawDocument
 
-    documents = session.execute(
-        select(RawDocument)
-        .where(RawDocument.organization_id == organization.id)
-        # Largest first: a richer capture of the same page is the one worth
-        # mining, and the size cap below then favours it.
-        .order_by(RawDocument.byte_size.desc())
-        .limit(MAX_STORED_DOCUMENTS)
-    ).scalars().all()
+    # Only pages on the organization's own domain. Contact acquisition
+    # legitimately fetches third-party pages — a person's own site, a booking
+    # service — and stores them against the organization for provenance. Mining
+    # those for *buyers* would attribute other companies' people to this one:
+    # thoughtbot's stored set includes twitch.tv, and Twitch's staff are not
+    # thoughtbot's leadership.
+    own_domains = {
+        d for d in session.execute(
+            select(Domain.registrable_domain).where(
+                Domain.organization_id == organization.id
+            )
+        ).scalars().all()
+        if d
+    }
+    if organization.primary_domain:
+        own_domains.add(organization.primary_domain)
+
+    documents = [
+        document
+        for document in session.execute(
+            select(RawDocument)
+            .where(RawDocument.organization_id == organization.id)
+            # Largest first: a richer capture of the same page is the one worth
+            # mining, and the size cap below then favours it.
+            .order_by(RawDocument.byte_size.desc())
+            .limit(MAX_STORED_DOCUMENTS * 3)
+        ).scalars().all()
+        if registrable_domain(document.hostname) in own_domains
+    ][:MAX_STORED_DOCUMENTS]
 
     processed = 0
     for document in documents:

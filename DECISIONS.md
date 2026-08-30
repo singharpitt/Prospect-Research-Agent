@@ -680,3 +680,52 @@ invites the pipeline to spend budget proving the same absence forever, and
 hides the real question, which is whether a different *kind* of source is
 needed rather than more crawling of the same kind.
 
+
+## D-032 — The canonicaliser does not rewrite the path
+
+**Decision.** `canonical_url` normalises scheme, host, port, tracking parameters
+and query order. It leaves the path exactly as given, including a trailing
+slash.
+
+**Why.** It used to strip the trailing slash, which deduplicates slightly
+better: `/company` and `/company/` are usually one page. The cost was
+discovered on live data. `scandit.com` answers `/company` with a 308 back to
+`/company/`; every hop we re-stripped the slash the server had just restored,
+so the two never converged and the fetch died on "exceeded 5 redirects". The
+whole host was unreachable, and the failure looked like the site blocking us.
+One page occasionally stored under two URLs is far cheaper than losing hosts,
+and the path is the server's namespace to define, not ours.
+
+**Consequence.** Re-running discovery over the existing qualified organizations
+recovered 37 pages and 5 buyers that had never been reachable.
+
+## D-033 — A redirect cycle is named, and costs one hop
+
+**Decision.** Following a redirect to a URL already seen in the chain raises
+immediately with the two URLs, rather than continuing until the hop limit.
+
+**Why.** A cycle cannot resolve, so the remaining hops are requests against a
+host that has done nothing wrong — the shape a rate limiter reads as hammering.
+"exceeded 5 redirects" also points the operator at the site, when in the case
+that prompted this the cause was entirely local (D-032).
+
+## D-034 — Exhaustion outranks what we happen to hold
+
+**Decision.** When every free strategy has run and found nothing, a buyer is
+diagnosed `no_public_contact` even if the company publishes a role mailbox.
+The mailbox is reported in the detail line rather than as the gap.
+
+**Why.** The gap exists to answer one question: would more work help? A company
+mailbox does not become a personal contact by trying again, so classifying
+those buyers as `company_mailbox_only` — remedy "look for person-level
+addresses elsewhere" — described an open task that had already been closed.
+
+**Guard against the obvious objection.** `no_public_contact` reaching 96% of
+buyers is convenient enough to be suspicious, so the claim was audited against
+the stored bytes rather than trusted: every fetched page of every qualified
+organization was re-scanned for anything address-shaped that never reached the
+`emails` table. Nine candidates surfaced and all nine were correctly excluded —
+a Mastodon handle (`bocoup@fosstodon.org`), retina image filenames
+(`construction-hero@2x.jpg`), documentation placeholders (`jane.diaz@stripe.com`,
+`name@company.com`), and two role mailboxes. No real personal address had been
+dropped. The finding is a measurement, not a label.

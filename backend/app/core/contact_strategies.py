@@ -318,9 +318,14 @@ class PersonPageStrategy(ContactStrategy):
                 continue
 
             for anchor in tree.css("a[href]"):
-                href = anchor.attributes.get("href") or ""
+                href = (anchor.attributes.get("href") or "").strip()
+                # tel:, mailto: and fragments are not pages. Concatenating one
+                # onto the base produced "thoughtbot.comtel:+1877…", whose
+                # authority does not parse.
+                if not href or href.startswith(("#", "mailto:", "tel:", "javascript:", "data:")):
+                    continue
                 absolute = canonical_url(
-                    href if "://" in href else f"https://{context.domain}{href}"
+                    href if "://" in href else f"https://{context.domain}/{href.lstrip('/')}"
                 )
                 if not absolute or registrable_domain(absolute) != company_domain:
                     continue
@@ -425,12 +430,47 @@ class PersonalSiteStrategy(ContactStrategy):
     MAX_SITES = 3
 
     def applicable(self, context: StrategyContext) -> bool:
-        return bool(getattr(context, "person_page_html", None))
+        return bool(
+            getattr(context, "person_page_html", None) or context.stored_documents
+        )
+
+    def _team_card_html(self, context: StrategyContext) -> str:
+        """The stored page section around this person's name.
+
+        A fallback for companies whose per-person pages the templates never
+        found — PostHog and Redgate among them. A team card often links the
+        person's own site directly, so the links are reachable without ever
+        resolving a per-person URL. Narrowing to the region around the name
+        matters: taking the whole page would offer every outbound link on it,
+        and the strategy would follow somebody else's.
+        """
+        from app.core.evidence_store import read_document
+
+        first, last = _name_tokens(context.person)
+        needle = (last or first or "").strip()
+        if len(needle) < 3:
+            return ""
+
+        for document in context.stored_documents[:12]:
+            if document.content_type and "html" not in document.content_type:
+                continue
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+            index = html.lower().find(needle.lower())
+            if index < 0:
+                continue
+            # A window, not the page: a team card is a few kilobytes at most.
+            return html[max(0, index - 3000) : index + 3000]
+        return ""
 
     def _candidate_sites(self, context: StrategyContext) -> list[str]:
         from selectolax.parser import HTMLParser
 
         html = getattr(context, "person_page_html", "") or ""
+        if not html:
+            html = self._team_card_html(context)
         try:
             tree = HTMLParser(html)
         except Exception:  # noqa: BLE001

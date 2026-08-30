@@ -274,9 +274,21 @@ def diagnose_buyer(session: Session, person: Person) -> BuyerDiagnosis:
         )
 
     if role_emails:
+        mailboxes = ", ".join(e.address for e in role_emails[:3])
+        if exhausted:
+            # Both facts are true, but only one answers "would more work help?".
+            # A company mailbox does not become a personal contact by trying
+            # again, and the search has already been to exhaustion.
+            return BuyerDiagnosis(
+                **base, gap=ContactGap.NO_PUBLIC_CONTACT,
+                detail=(
+                    f"every free strategy ran; the company publishes only "
+                    f"{mailboxes} and no personal contact for anyone"
+                ),
+            )
         return BuyerDiagnosis(
             **base, gap=ContactGap.COMPANY_MAILBOX_ONLY,
-            detail=f"only role mailboxes: {', '.join(e.address for e in role_emails[:3])}",
+            detail=f"only role mailboxes: {mailboxes}",
         )
 
     if profile_url:

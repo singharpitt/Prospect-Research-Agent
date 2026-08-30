@@ -126,11 +126,51 @@ class TestRedirectSafety:
 
     @respx.mock
     def test_redirect_loop_terminates(self, db, public_dns):
-        route("good.example", "/loop").mock(
+        """A cycle is named as a cycle, and costs one hop rather than all of them.
+
+        Spending the full redirect allowance re-requesting a URL that already
+        answered is wasted politeness budget against a host that has done
+        nothing wrong, and "exceeded 3 redirects" points the operator at the
+        site when the cause is usually local — the bug that prompted this was
+        our own canonicaliser stripping a slash the server kept restoring.
+        """
+        loop = route("good.example", "/loop").mock(
             return_value=httpx.Response(302, headers={"location": "https://good.example/loop"})
         )
-        with pytest.raises(FetchError, match="redirects"):
+        with pytest.raises(FetchError, match="redirect cycle"):
             fetch(db, "https://good.example/loop", max_redirects=3, check_robots=False)
+        assert loop.call_count == 1
+
+    @respx.mock
+    def test_longer_cycle_is_detected_not_just_self_reference(self, db, public_dns):
+        route("good.example", "/a").mock(
+            return_value=httpx.Response(302, headers={"location": "https://good.example/b"})
+        )
+        route("good.example", "/b").mock(
+            return_value=httpx.Response(302, headers={"location": "https://good.example/a"})
+        )
+        with pytest.raises(FetchError, match="redirect cycle"):
+            fetch(db, "https://good.example/a", max_redirects=10, check_robots=False)
+
+    @respx.mock
+    def test_trailing_slash_redirect_converges(self, db, public_dns):
+        """The live shape this fix came from: /company 308s to /company/.
+
+        Before the canonicaliser stopped rewriting the path this never
+        terminated, and scandit.com was unreachable in its entirety.
+        """
+        route("good.example", "/company").mock(
+            return_value=httpx.Response(308, headers={"location": "https://good.example/company/"})
+        )
+        route("good.example", "/company/").mock(
+            return_value=httpx.Response(200, text="the team")
+        )
+
+        result = fetch(db, "https://good.example/company", check_robots=False)
+
+        assert result.ok
+        assert result.text == "the team"
+        assert result.final_url == "https://good.example/company/"
 
 
 class TestResponseLimits:
