@@ -259,6 +259,32 @@ def cmd_seed_domains(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_contact_gaps(args: argparse.Namespace) -> int:
+    """Explain why each qualified buyer is unreachable."""
+    from app.core.contact_diagnostics import diagnose_all, gap_distribution
+
+    with session_scope() as session:
+        diagnoses = diagnose_all(session, only_unreachable=not args.all)
+        if not diagnoses:
+            print("no buyers to diagnose")
+            return 0
+
+        print(f"{len(diagnoses)} buyer(s) examined\n")
+        print(f"{'GAP':<32} {'N':>4}  {'SHARE':>6}  REMEDY")
+        print("-" * 100)
+        for row in gap_distribution(diagnoses):
+            print(
+                f"{row['gap']:<32} {row['count']:>4}  {row['share']:>6.0%}  {row['remedy']}"
+            )
+
+        if args.detail:
+            print("\nPer buyer:\n")
+            for d in sorted(diagnoses, key=lambda x: (x.gap.value, x.organization)):
+                print(f"  [{d.gap.value}] {d.full_name} — {d.title} @ {d.organization}")
+                print(f"      {d.detail}")
+    return 0
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     from app.ops.backup import (
         create_database_backup,
@@ -340,6 +366,13 @@ def main(argv: list[str] | None = None) -> int:
     seed_domains.add_argument("--file", help="file with one domain per line")
     seed_domains.add_argument("--source-key", default="operator_list")
     seed_domains.set_defaults(func=cmd_seed_domains)
+
+    gaps = sub.add_parser(
+        "contact-gaps", help="explain why qualified buyers are unreachable"
+    )
+    gaps.add_argument("--all", action="store_true", help="include reachable buyers")
+    gaps.add_argument("--detail", action="store_true", help="list every buyer")
+    gaps.set_defaults(func=cmd_contact_gaps)
 
     backup = sub.add_parser("backup", help="back up the database and evidence store")
     backup.add_argument("--database-only", action="store_true")

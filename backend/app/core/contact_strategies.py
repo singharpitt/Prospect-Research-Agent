@@ -1,0 +1,552 @@
+"""Contact acquisition: an ordered set of strategies, stopped as soon as enough.
+
+Measuring the corpus first changed what this module is. The gap distribution
+across 26 unreachable buyers was:
+
+    company_mailbox_only          50%
+    no_address_on_fetched_pages   38%
+    site_barely_crawled           12%
+
+with **nothing** in the pattern-inference categories — there were not enough
+observed personal addresses to learn a pattern from. Probing the companies
+directly then settled it: thoughtbot, PostHog, Plausible and Clearleft publish
+no personal address anywhere on their own sites — not on team pages, about
+pages, author pages or contact pages. So "crawl the company site harder" is not
+the answer, because the data is not there.
+
+What *is* there: a company's per-person page links to the person's own site, and
+people publish an address on their own site because they want to be reached.
+``clearleft.com/about/team/jeremy-keith`` links to ``adactio.com``, which
+publishes ``jeremy@adactio.com``.
+
+That shapes the design. Strategies are ordered by **evidence strength**, not by
+convenience, and the ordering encodes a principle:
+
+> Prefer a channel the person published *in order to be contacted*.
+
+An address someone put on their own contact page is both more defensible and
+more likely to be answered than one reconstructed from a pattern. Acquisition
+stops as soon as a sufficiently strong contact exists, so the expensive
+strategies only run for people the cheap ones failed on (spec §18).
+"""
+
+from __future__ import annotations
+
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.email_validation import ROLE_LOCAL_PARTS, assess, render_pattern
+from app.core.normalize import (
+    canonical_url,
+    normalize_hostname,
+    registrable_domain,
+    split_person_name,
+)
+from app.logging_setup import get_logger
+from app.models.base import EmailStatus
+from app.models.evidence import RawDocument
+from app.models.organization import Organization
+from app.models.person import DomainEmailProfile, Person
+
+log = get_logger(__name__)
+
+STRATEGY_VERSION = "1"
+
+# A contact this strong ends acquisition: it was published by the person, on a
+# page about them, as a way to reach them.
+SUFFICIENT_CONFIDENCE = 0.75
+
+
+@dataclass
+class ContactCandidate:
+    """One possible way to reach a person, with the reason to believe it."""
+
+    address: str
+    person_id: Any
+    strategy: str
+    #: observed | structured | pattern_inferred
+    acquisition_method: str
+    confidence: float
+    evidence_url: str | None = None
+    reasoning: str = ""
+    #: How the platform got from the person to this address. A contact is only
+    #: as trustworthy as the chain that produced it, and the chain is what an
+    #: operator needs to see when they ask "how do you know?".
+    chain: list[str] = field(default_factory=list)
+
+    @property
+    def local_part(self) -> str:
+        return self.address.partition("@")[0]
+
+    @property
+    def is_role_account(self) -> bool:
+        return self.local_part.lower() in ROLE_LOCAL_PARTS
+
+
+@dataclass
+class StrategyContext:
+    """Everything a strategy may use, and the only way it may reach the network."""
+
+    session: Session
+    organization: Organization
+    person: Person
+    domain: str | None
+    #: Fetch a URL through the platform's guarded, rate-limited fetcher.
+    #: Strategies never construct their own client — the SSRF guard, robots
+    #: handling and per-host politeness all depend on being unbypassable.
+    fetch: Callable[[str], Any]
+    #: Pages already stored for this organization, so a strategy can mine
+    #: history before spending a request.
+    stored_documents: list[RawDocument] = field(default_factory=list)
+    budget_requests: int = 4
+
+    def spend(self, n: int = 1) -> bool:
+        if self.budget_requests < n:
+            return False
+        self.budget_requests -= n
+        return True
+
+
+def _name_tokens(person: Person) -> tuple[str | None, str | None]:
+    first, last = person.first_name, person.last_name
+    if not first:
+        first, last = split_person_name(person.full_name)
+    return first, last
+
+
+def address_matches_person(address: str, person: Person) -> float:
+    """How strongly a local part looks like it belongs to this person.
+
+    Returns 0.0 when it does not. This is what separates
+    ``jeremy@adactio.com`` on Jeremy Keith's page from ``info@`` sitting in the
+    same footer, and it is the difference between a personal contact and a
+    company one.
+    """
+    local = re.sub(r"[^a-z]", "", address.partition("@")[0].lower())
+    if not local:
+        return 0.0
+
+    first, last = _name_tokens(person)
+    first = re.sub(r"[^a-z]", "", (first or "").lower())
+    last = re.sub(r"[^a-z]", "", (last or "").lower())
+
+    if first and last and first in local and last in local:
+        return 1.0
+    if last and len(last) >= 4 and local == last:
+        return 0.9
+    if first and len(first) >= 3 and local == first:
+        return 0.85
+    if last and len(last) >= 4 and last in local:
+        return 0.7
+    if first and len(first) >= 4 and first in local:
+        return 0.6
+    return 0.0
+
+
+class ContactStrategy(ABC):
+    """One way of finding a contact, with its cost and evidence strength."""
+
+    key: str = ""
+    #: Roughly how many outbound requests this costs. Used to order cheap
+    #: strategies ahead of expensive ones at equal strength.
+    request_cost: int = 0
+    #: Ceiling on the confidence anything this strategy produces can carry.
+    #: An inference cannot outrank an observation however well it validates.
+    max_confidence: float = 0.5
+
+    @abstractmethod
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        raise NotImplementedError
+
+    def applicable(self, context: StrategyContext) -> bool:  # noqa: D102
+        return True
+
+
+class StoredPagesStrategy(ContactStrategy):
+    """Re-read pages already fetched, looking for an address near this person.
+
+    Costs nothing and runs first for that reason. An improved matcher can mine
+    everything ever stored without touching the network.
+    """
+
+    key = "stored_pages"
+    request_cost = 0
+    max_confidence = 0.9
+
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        from app.core.evidence_store import read_document
+        from app.extraction.emails import extract_emails
+
+        found: dict[str, ContactCandidate] = {}
+        for document in context.stored_documents[:12]:
+            if document.content_type and "html" not in document.content_type:
+                continue
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+
+            for address in extract_emails(html):
+                affinity = address_matches_person(address, context.person)
+                if affinity < 0.6:
+                    continue
+                confidence = min(self.max_confidence, 0.55 + 0.35 * affinity)
+                found.setdefault(
+                    address,
+                    ContactCandidate(
+                        address=address,
+                        person_id=context.person.id,
+                        strategy=self.key,
+                        acquisition_method="observed",
+                        confidence=confidence,
+                        evidence_url=document.url_canonical,
+                        reasoning=(
+                            f"published on {document.url_canonical} and the local "
+                            f"part matches this person's name"
+                        ),
+                        chain=[f"stored page {document.url_canonical}"],
+                    ),
+                )
+        return list(found.values())
+
+
+class PersonPageStrategy(ContactStrategy):
+    """Fetch the company's own page about this person.
+
+    A per-person page is where a company puts what it wants said about someone,
+    and often where their own contact details or personal site appear. The URL
+    is either already known (a team card linked it) or guessed from
+    conventional slug patterns, which is cheap and high-precision because the
+    slug is the person's name.
+    """
+
+    key = "person_page"
+    request_cost = 2
+    max_confidence = 0.9
+
+    #: Conventional locations for a per-person page, observed across the corpus.
+    PATH_TEMPLATES = (
+        "/about/team/{slug}",
+        "/team/{slug}",
+        "/about/{slug}",
+        "/people/{slug}",
+        "/team/members/{slug}",
+        "/blog/authors/{slug}",
+        "/authors/{slug}",
+    )
+
+    def applicable(self, context: StrategyContext) -> bool:
+        return bool(context.domain)
+
+    def _slugs(self, person: Person) -> list[str]:
+        first, last = _name_tokens(person)
+        if not first:
+            return []
+        first = re.sub(r"[^a-z]", "", first.lower())
+        last = re.sub(r"[^a-z]", "", (last or "").lower())
+        if not last:
+            return [first]
+        return [f"{first}-{last}", f"{first}{last}", f"{first}.{last}"]
+
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        from app.extraction.emails import extract_emails
+
+        found: list[ContactCandidate] = []
+        slugs = self._slugs(context.person)
+        if not slugs:
+            return found
+
+        # Only the first slug form is tried per template: a company uses one
+        # convention, and probing every combination would multiply requests
+        # against a host for no additional information.
+        for template in self.PATH_TEMPLATES:
+            if not context.spend():
+                break
+            url = f"https://{context.domain}{template.format(slug=slugs[0])}"
+            result = context.fetch(url)
+            if result is None or not getattr(result, "ok", False):
+                continue
+
+            html = result.text
+            for address in extract_emails(html):
+                affinity = address_matches_person(address, context.person)
+                if affinity < 0.6:
+                    continue
+                found.append(
+                    ContactCandidate(
+                        address=address,
+                        person_id=context.person.id,
+                        strategy=self.key,
+                        acquisition_method="observed",
+                        confidence=min(self.max_confidence, 0.6 + 0.3 * affinity),
+                        evidence_url=result.final_url,
+                        reasoning=f"published on this person's own page at {result.final_url}",
+                        chain=[f"person page {result.final_url}"],
+                    )
+                )
+
+            # Whether or not an address was on it, the page usually links the
+            # person's own site — which is where the next strategy looks.
+            context.person_page_html = html  # type: ignore[attr-defined]
+            context.person_page_url = result.final_url  # type: ignore[attr-defined]
+
+            # Stop at the first page that resolved, not at the first address.
+            # A company uses one URL convention, so a second template cannot
+            # find a different page — and continuing burned the whole budget
+            # on 404s, leaving nothing for the personal-site strategy. Observed
+            # live: Jeremy Keith's page was found on the first attempt and had
+            # no address, then five requests were spent proving the other six
+            # templates do not exist, and the link to adactio.com — where his
+            # address actually is — was never followed.
+            break
+
+        return found
+
+
+class PersonalSiteStrategy(ContactStrategy):
+    """Follow the person's own website and read the address they publish there.
+
+    This is the strategy the corpus actually called for. Company sites in this
+    ICP publish no personal addresses, but a company's page about a person
+    links that person's own site, and people put an address on their own site
+    precisely so they can be reached.
+
+    Attribution is the whole point: the link came from the company's page
+    *about that person*, so the chain from person to address is explicit rather
+    than assumed.
+    """
+
+    key = "personal_site"
+    request_cost = 3
+    max_confidence = 0.85
+
+    #: Hosts that a personal link points at but which are not a personal site.
+    NOT_A_PERSONAL_SITE = frozenset(
+        {
+            "twitter.com", "x.com", "linkedin.com", "github.com", "gitlab.com",
+            "instagram.com", "facebook.com", "youtube.com", "vimeo.com",
+            "flickr.com", "medium.com", "substack.com", "mastodon.social",
+            "bsky.app", "dribbble.com", "behance.net", "threads.net",
+            "goodreads.com", "amazon.com", "eventbrite.com", "meetup.com",
+            "wikipedia.org", "crunchbase.com", "producthunt.com",
+        }
+    )
+    CONTACT_PATHS = ("", "/contact", "/about", "/contact-me", "/hire-me")
+
+    def applicable(self, context: StrategyContext) -> bool:
+        return bool(getattr(context, "person_page_html", None))
+
+    def _candidate_sites(self, context: StrategyContext) -> list[str]:
+        from selectolax.parser import HTMLParser
+
+        html = getattr(context, "person_page_html", "") or ""
+        try:
+            tree = HTMLParser(html)
+        except Exception:  # noqa: BLE001
+            return []
+
+        company_domain = registrable_domain(context.domain or "")
+        first, last = _name_tokens(context.person)
+        name_parts = {p for p in (first, last) if p and len(p) >= 4}
+
+        scored: dict[str, float] = {}
+        for anchor in tree.css("a[href]"):
+            href = canonical_url(anchor.attributes.get("href") or "")
+            if not href:
+                continue
+            host = registrable_domain(href)
+            if not host or host == company_domain or host in self.NOT_A_PERSONAL_SITE:
+                continue
+
+            score = 0.3
+            label = host.split(".")[0].lower()
+            # A domain carrying the person's name is almost certainly theirs.
+            if any(part in label for part in name_parts):
+                score += 0.6
+            # A bare root link reads as "this is my site"; a deep link is a
+            # reference to something.
+            if canonical_url(href).count("/") <= 3:
+                score += 0.2
+            scored[host] = max(scored.get(host, 0.0), score)
+
+        return [h for h, _ in sorted(scored.items(), key=lambda kv: -kv[1])][:2]
+
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        from app.extraction.emails import extract_emails
+
+        found: list[ContactCandidate] = []
+        person_page = getattr(context, "person_page_url", None)
+
+        for site in self._candidate_sites(context):
+            for path in self.CONTACT_PATHS:
+                if not context.spend():
+                    return found
+                result = context.fetch(f"https://{site}{path}")
+                if result is None or not getattr(result, "ok", False):
+                    continue
+
+                for address in extract_emails(result.text):
+                    affinity = address_matches_person(address, context.person)
+                    on_own_domain = registrable_domain(address.partition("@")[2]) == site
+                    # An address on the person's own domain is theirs even when
+                    # the local part is not their name — "hello@adactio.com" on
+                    # Jeremy Keith's own site reaches Jeremy Keith.
+                    if affinity < 0.6 and not on_own_domain:
+                        continue
+
+                    confidence = 0.8 if affinity >= 0.6 else 0.7
+                    found.append(
+                        ContactCandidate(
+                            address=address,
+                            person_id=context.person.id,
+                            strategy=self.key,
+                            acquisition_method="observed",
+                            confidence=min(self.max_confidence, confidence),
+                            evidence_url=result.final_url,
+                            reasoning=(
+                                f"published on {site}, the personal site linked "
+                                f"from this person's page on the company website"
+                            ),
+                            chain=[
+                                f"company page {person_page}",
+                                f"links to {site}",
+                                f"address published at {result.final_url}",
+                            ],
+                        )
+                    )
+                if found:
+                    return found
+        return found
+
+
+class DomainPatternStrategy(ContactStrategy):
+    """Apply the organization's observed address pattern.
+
+    Last, and capped well below the observed strategies, because it produces an
+    address nobody has ever seen. It only runs when the pattern is supported by
+    at least two agreeing observations — one matching address is a coincidence,
+    since plenty of local parts happen to equal a first name.
+    """
+
+    key = "domain_pattern"
+    request_cost = 0
+    max_confidence = 0.5
+
+    MIN_SAMPLES = 2
+    MIN_PATTERN_CONFIDENCE = 0.45
+
+    def applicable(self, context: StrategyContext) -> bool:
+        if not context.domain:
+            return False
+        profile = context.session.execute(
+            select(DomainEmailProfile).where(DomainEmailProfile.domain == context.domain)
+        ).scalar_one_or_none()
+        return bool(
+            profile
+            and profile.dominant_pattern
+            and profile.pattern_sample_size >= self.MIN_SAMPLES
+            and profile.pattern_confidence >= self.MIN_PATTERN_CONFIDENCE
+        )
+
+    def run(self, context: StrategyContext) -> list[ContactCandidate]:
+        profile = context.session.execute(
+            select(DomainEmailProfile).where(DomainEmailProfile.domain == context.domain)
+        ).scalar_one_or_none()
+        if profile is None or not profile.dominant_pattern:
+            return []
+
+        first, last = _name_tokens(context.person)
+        local = render_pattern(profile.dominant_pattern, first, last)
+        if not local:
+            return []
+
+        return [
+            ContactCandidate(
+                address=f"{local}@{context.domain}",
+                person_id=context.person.id,
+                strategy=self.key,
+                acquisition_method="pattern_inferred",
+                confidence=min(self.max_confidence, profile.pattern_confidence),
+                evidence_url=None,
+                reasoning=(
+                    f"generated from {profile.dominant_pattern}, the pattern "
+                    f"{profile.pattern_sample_size} observed addresses at "
+                    f"{context.domain} agree on — never seen directly"
+                ),
+                chain=[
+                    f"{profile.pattern_sample_size} observed addresses at {context.domain}",
+                    f"pattern {profile.dominant_pattern}",
+                    "applied to this person's name",
+                ],
+            )
+        ]
+
+
+#: Ordered by evidence strength, then by cost. Acquisition walks this list and
+#: stops as soon as a sufficiently strong contact exists.
+STRATEGIES: list[ContactStrategy] = [
+    StoredPagesStrategy(),
+    PersonPageStrategy(),
+    PersonalSiteStrategy(),
+    DomainPatternStrategy(),
+]
+
+
+@dataclass
+class AcquisitionResult:
+    candidates: list[ContactCandidate] = field(default_factory=list)
+    strategies_run: list[str] = field(default_factory=list)
+    strategies_skipped: list[str] = field(default_factory=list)
+    requests_spent: int = 0
+    stopped_early: bool = False
+
+    @property
+    def best(self) -> ContactCandidate | None:
+        if not self.candidates:
+            return None
+        return sorted(
+            self.candidates,
+            key=lambda c: (-c.confidence, c.acquisition_method != "observed"),
+        )[0]
+
+
+def acquire_contacts(context: StrategyContext) -> AcquisitionResult:
+    """Walk the strategies until a sufficiently strong contact exists."""
+    result = AcquisitionResult()
+    starting_budget = context.budget_requests
+
+    for strategy in STRATEGIES:
+        if not strategy.applicable(context):
+            result.strategies_skipped.append(strategy.key)
+            continue
+
+        try:
+            candidates = strategy.run(context)
+        except Exception as exc:  # noqa: BLE001 - one strategy failing must
+            # not deny the person every other strategy.
+            log.warning(
+                "contact.strategy_failed",
+                strategy=strategy.key, person=context.person.full_name,
+                error=type(exc).__name__, detail=str(exc)[:200],
+            )
+            result.strategies_skipped.append(f"{strategy.key} (failed)")
+            continue
+
+        result.strategies_run.append(strategy.key)
+        result.candidates.extend(candidates)
+
+        best = result.best
+        if best and best.confidence >= SUFFICIENT_CONFIDENCE:
+            # Good enough. Running the rest would spend requests to confirm
+            # something already established (spec §18).
+            result.stopped_early = True
+            break
+
+    result.requests_spent = starting_budget - context.budget_requests
+    return result

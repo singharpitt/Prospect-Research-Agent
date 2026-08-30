@@ -2,6 +2,7 @@
 
 from app.workers.handlers import (  # noqa: F401
     buyers,
+    contacts,
     discovery,
     domains,
     emails,
@@ -11,5 +12,6 @@ from app.workers.handlers import (  # noqa: F401
 )
 
 __all__ = [
-    "buyers", "discovery", "domains", "emails", "maintenance", "prospects", "scoring",
+    "buyers", "contacts", "discovery", "domains", "emails", "maintenance",
+    "prospects", "scoring",
 ]

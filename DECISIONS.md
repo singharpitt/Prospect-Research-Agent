@@ -542,3 +542,84 @@ which is explicit, documented and greppable.
 instance holding real contact data is a real breach, and the safe branch should
 never be the one that requires remembering to opt in.
 
+---
+
+## D-026 — Contact acquisition is a waterfall ordered by evidence strength
+**Date:** 2026-08-31 · **Status:** accepted
+
+**What the measurement said.** Diagnosing 26 unreachable buyers gave:
+`company_mailbox_only` 50%, `no_address_on_fetched_pages` 38%,
+`site_barely_crawled` 12% — and **nothing** in the pattern-inference
+categories, because there were not enough observed personal addresses to learn
+a pattern from. Probing the companies directly settled it: thoughtbot, PostHog,
+Plausible and Clearleft publish no personal address anywhere on their own sites
+— not on team pages, about pages, author pages or contact pages.
+
+So "crawl the company site harder" is not the answer. The data is not there.
+
+**What is there.** A company's per-person page links to the person's own site,
+and people publish an address on their own site because they want to be
+reached. `clearleft.com/about/team/jeremy-keith` → `adactio.com` →
+`jeremy@adactio.com`.
+
+**Decision.** Four strategies, ordered by evidence strength rather than
+convenience, stopping as soon as a sufficiently strong contact exists:
+
+| Strategy | Requests | Ceiling |
+|---|---|---|
+| stored pages (re-read what we already hold) | 0 | 0.90 |
+| the company's own page about this person | ≤2 | 0.90 |
+| the person's own site, linked from that page | ≤3 | 0.85 |
+| the organization's observed address pattern | 0 | 0.50 |
+
+The ordering encodes one principle: **prefer a channel the person published in
+order to be contacted.** An address on someone's own contact page is both more
+defensible and likelier to be answered than one reconstructed from a pattern,
+and the confidence ceilings mean an inference can never outrank an observation
+however well it validates.
+
+Every strategy reaches the network only through the platform's guarded fetcher,
+so the SSRF guard, robots handling and per-host politeness apply here exactly
+as everywhere else and a strategy cannot opt out.
+
+**Measured effect.** Accepted prospects 1 → 4, all `deliverable`, each carrying
+the route that produced it. The remaining gap re-measured as 44%
+`no_address_on_fetched_pages`, 35% `company_mailbox_only`.
+
+**A bug worth recording.** The person-page strategy first broke out of its
+template loop only when it found an *address*. For a person whose page has no
+address but does link their site, it spent the entire budget proving six other
+URL templates return 404, and the personal-site strategy never ran. Jeremy
+Keith was found on the first request and still produced nothing. It now stops
+at the first page that resolves, because a company uses one URL convention and
+the page's value is the link, not only the address.
+
+---
+
+## D-027 — A consumer mailbox is a weaker professional contact
+**Date:** 2026-08-31 · **Status:** accepted
+
+**Decision.** An address on a free provider found on someone's own
+professional site is kept, but its confidence is discounted 25%.
+
+**Reasoning.** It is a real way to reach the person — they published it — but
+it is not a work address: likelier to be filtered, likelier to be shared, and
+it says less about their role. Discarding it would lose a genuine contact;
+ranking it level with a company address would overstate it.
+
+---
+
+## D-028 — A diagnostic must promise only what the pipeline will do
+**Date:** 2026-08-31 · **Status:** accepted
+
+**Context.** The contact-gap diagnostic classified a buyer as
+`pattern_known_not_applied` using its own threshold, while the strategy
+required two agreeing observations before applying a pattern. The diagnostic
+was recommending a remedy that would not fire.
+
+**Decision.** The diagnostic reads its thresholds from the strategy class.
+
+**Reasoning.** A diagnostic that promises work the pipeline declines to do is
+worse than none: it sends effort at a gap that is already closed as far as the
+system is concerned, and it erodes trust in every other row of the report.
+

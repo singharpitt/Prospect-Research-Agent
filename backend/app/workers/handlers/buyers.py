@@ -257,6 +257,16 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             priority=organization.priority_score,
             dedup_key=f"email.infer:{organization.id}",
         )
+        # Person-level contact acquisition: the strategy waterfall that looks
+        # for a way to reach each buyer specifically, rather than a company
+        # mailbox that reaches nobody in particular.
+        enqueue(
+            session,
+            "contact.acquire",
+            {"organization_id": str(organization.id)},
+            priority=organization.priority_score,
+            dedup_key=f"contact.acquire:{organization.id}",
+        )
         # Queued behind contact discovery but independently: a buyer with no
         # reachable address is a `missing_contact` prospect, which is a
         # finding worth recording rather than a silence.

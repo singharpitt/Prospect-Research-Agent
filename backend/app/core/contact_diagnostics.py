@@ -1,0 +1,301 @@
+"""Why does this buyer have no usable contact?
+
+Contact acquisition is the platform's bottleneck, and "no contact found" is not
+a diagnosis — it is the absence of one. This module classifies *why* each
+qualified buyer is unreachable, so effort goes to the failure mode that
+actually dominates rather than to whichever strategy is easiest to write.
+
+The classification is deliberately about **what the platform already knows**,
+not about what might exist somewhere on the internet. A buyer whose company
+publishes a team page with no addresses is a different problem from one whose
+company has an address pattern we could apply but have never observed, and
+those two call for completely different work.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.models.base import BuyerTier, EmailStatus, ProspectStatus
+from app.models.evidence import Evidence, RawDocument
+from app.models.organization import Organization
+from app.models.person import DomainEmailProfile, Email, Person
+from app.models.prospect import Prospect
+
+
+class ContactGap(str, Enum):
+    """Why a buyer is not reachable. Ordered from most to least tractable."""
+
+    #: An address exists for this person and is usable — no gap.
+    RESOLVED = "resolved"
+    #: We hold addresses at this domain and know the pattern, but never applied
+    #: it to this person. Purely a pipeline gap; no new crawling needed.
+    PATTERN_KNOWN_NOT_APPLIED = "pattern_known_not_applied"
+    #: Addresses exist at this domain but too few agree to establish a pattern.
+    #: One more observed address would unlock everyone at the company.
+    PATTERN_UNDETERMINED = "pattern_undetermined"
+    #: The company publishes only role mailboxes (info@, hello@). Reaches the
+    #: company, never the individual.
+    COMPANY_MAILBOX_ONLY = "company_mailbox_only"
+    #: Pages were fetched and parsed and contained no address at all.
+    NO_ADDRESS_ON_FETCHED_PAGES = "no_address_on_fetched_pages"
+    #: The person has a page of their own that was never fetched — an author
+    #: page, a profile link on the team card.
+    PERSON_PAGE_NOT_FETCHED = "person_page_not_fetched"
+    #: The organization's own site was barely crawled, so absence of an address
+    #: is not evidence of anything.
+    SITE_BARELY_CRAWLED = "site_barely_crawled"
+    #: An address exists but failed validation.
+    ADDRESS_REJECTED = "address_rejected"
+    #: The domain publishes no MX, so no address there can be delivered.
+    DOMAIN_ACCEPTS_NO_MAIL = "domain_accepts_no_mail"
+    #: Contact acquisition never ran for this organization.
+    NOT_ATTEMPTED = "not_attempted"
+
+
+#: How each gap should be worked. Kept beside the enum so a new gap cannot be
+#: added without someone deciding what to do about it.
+GAP_REMEDY: dict[ContactGap, str] = {
+    ContactGap.RESOLVED: "none",
+    ContactGap.PATTERN_KNOWN_NOT_APPLIED: "apply the known pattern (no crawling)",
+    ContactGap.PATTERN_UNDETERMINED: "find one more observed address at this domain",
+    ContactGap.COMPANY_MAILBOX_ONLY: "look for person-level addresses elsewhere",
+    ContactGap.NO_ADDRESS_ON_FETCHED_PAGES: "try additional public sources",
+    ContactGap.PERSON_PAGE_NOT_FETCHED: "fetch the person's own page",
+    ContactGap.SITE_BARELY_CRAWLED: "crawl more of the company's own site",
+    ContactGap.ADDRESS_REJECTED: "investigate the rejection",
+    ContactGap.DOMAIN_ACCEPTS_NO_MAIL: "no email is possible; seek another channel",
+    ContactGap.NOT_ATTEMPTED: "run contact acquisition",
+}
+
+# Below this, absence of an address says more about our crawling than about the
+# company.
+MIN_PAGES_FOR_ABSENCE_TO_MEAN_ANYTHING = 3
+
+
+@dataclass
+class BuyerDiagnosis:
+    person_id: Any
+    full_name: str
+    title: str | None
+    buyer_tier: str
+    organization: str
+    domain: str | None
+    gap: ContactGap
+    detail: str
+    #: Things the platform holds that a strategy could act on.
+    pages_stored: int = 0
+    org_addresses: int = 0
+    person_addresses: int = 0
+    role_addresses: int = 0
+    domain_has_mx: bool | None = None
+    known_pattern: str | None = None
+    pattern_confidence: float = 0.0
+    profile_url: str | None = None
+    linkedin_url: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "person_id": str(self.person_id),
+            "full_name": self.full_name,
+            "title": self.title,
+            "buyer_tier": self.buyer_tier,
+            "organization": self.organization,
+            "domain": self.domain,
+            "gap": self.gap.value,
+            "remedy": GAP_REMEDY[self.gap],
+            "detail": self.detail,
+            "pages_stored": self.pages_stored,
+            "org_addresses": self.org_addresses,
+            "person_addresses": self.person_addresses,
+            "role_addresses": self.role_addresses,
+            "domain_has_mx": self.domain_has_mx,
+            "known_pattern": self.known_pattern,
+            "profile_url": self.profile_url,
+            "linkedin_url": self.linkedin_url,
+        }
+
+
+def diagnose_buyer(session: Session, person: Person) -> BuyerDiagnosis:
+    """Classify why one buyer is unreachable."""
+    organization = session.get(Organization, person.organization_id)
+    domain = organization.primary_domain if organization else None
+
+    person_emails = session.execute(
+        select(Email).where(Email.person_id == person.id)
+    ).scalars().all()
+    org_emails = session.execute(
+        select(Email).where(Email.organization_id == person.organization_id)
+    ).scalars().all()
+    role_emails = [e for e in org_emails if e.is_role_account]
+
+    pages = session.execute(
+        select(func.count(RawDocument.id)).where(
+            RawDocument.organization_id == person.organization_id
+        )
+    ).scalar_one()
+
+    profile = None
+    if domain:
+        profile = session.execute(
+            select(DomainEmailProfile).where(DomainEmailProfile.domain == domain)
+        ).scalar_one_or_none()
+
+    # A team card often links to the person's own page; the extractor records
+    # it even when nothing has fetched it yet.
+    profile_url = None
+    for evidence in session.execute(
+        select(Evidence).where(
+            Evidence.subject_type == "person",
+            Evidence.subject_id == person.id,
+            Evidence.attribute == "person.employment",
+        )
+    ).scalars().all():
+        if evidence.value_json:
+            profile_url = evidence.value_json.get("profile_url") or profile_url
+
+    base = dict(
+        person_id=person.id,
+        full_name=person.full_name,
+        title=person.title_raw,
+        buyer_tier=str(person.buyer_tier),
+        organization=organization.canonical_name if organization else "?",
+        domain=domain,
+        pages_stored=int(pages),
+        org_addresses=len(org_emails),
+        person_addresses=len(person_emails),
+        role_addresses=len(role_emails),
+        domain_has_mx=profile.has_mx if profile else None,
+        known_pattern=profile.dominant_pattern if profile else None,
+        pattern_confidence=profile.pattern_confidence if profile else 0.0,
+        profile_url=profile_url,
+        linkedin_url=person.linkedin_url,
+    )
+
+    usable = [
+        e for e in person_emails
+        if e.status in (EmailStatus.DELIVERABLE, EmailStatus.ACCEPT_ALL)
+    ]
+    if usable:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.RESOLVED,
+            detail=f"{usable[0].address} ({usable[0].status})",
+        )
+
+    if person_emails:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.ADDRESS_REJECTED,
+            detail=f"{person_emails[0].address} is {person_emails[0].status}",
+        )
+
+    if pages == 0:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.NOT_ATTEMPTED,
+            detail="no pages have been fetched for this organization",
+        )
+
+    if profile and profile.has_mx is False:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.DOMAIN_ACCEPTS_NO_MAIL,
+            detail=f"{domain} publishes no MX record",
+        )
+
+    # Read the thresholds from the strategy itself rather than restating them.
+    # A diagnostic that promises a remedy the strategy will decline to apply is
+    # worse than no diagnostic: it sends effort at a gap that is already closed
+    # as far as the pipeline is concerned.
+    from app.core.contact_strategies import DomainPatternStrategy
+
+    if profile and profile.dominant_pattern:
+        strong_enough = (
+            profile.pattern_sample_size >= DomainPatternStrategy.MIN_SAMPLES
+            and profile.pattern_confidence >= DomainPatternStrategy.MIN_PATTERN_CONFIDENCE
+        )
+        if strong_enough:
+            return BuyerDiagnosis(
+                **base, gap=ContactGap.PATTERN_KNOWN_NOT_APPLIED,
+                detail=(
+                    f"{domain} uses {profile.dominant_pattern} "
+                    f"(confidence {profile.pattern_confidence:.2f}, "
+                    f"{profile.pattern_sample_size} samples) but no address was "
+                    f"generated for this person"
+                ),
+            )
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.PATTERN_UNDETERMINED,
+            detail=(
+                f"{domain} looks like {profile.dominant_pattern} but only "
+                f"{profile.pattern_sample_size} observed address(es) support it; "
+                f"{DomainPatternStrategy.MIN_SAMPLES} are required before it is "
+                f"applied to anyone else"
+            ),
+        )
+
+    personal_org_addresses = [e for e in org_emails if not e.is_role_account]
+    if personal_org_addresses:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.PATTERN_UNDETERMINED,
+            detail=(
+                f"{len(personal_org_addresses)} personal address(es) at {domain}, "
+                "too few agreeing to establish a pattern"
+            ),
+        )
+
+    if role_emails:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.COMPANY_MAILBOX_ONLY,
+            detail=f"only role mailboxes: {', '.join(e.address for e in role_emails[:3])}",
+        )
+
+    if profile_url:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.PERSON_PAGE_NOT_FETCHED,
+            detail=f"a page of their own is linked but was never fetched: {profile_url}",
+        )
+
+    if pages < MIN_PAGES_FOR_ABSENCE_TO_MEAN_ANYTHING:
+        return BuyerDiagnosis(
+            **base, gap=ContactGap.SITE_BARELY_CRAWLED,
+            detail=f"only {pages} page(s) stored; absence proves little",
+        )
+
+    return BuyerDiagnosis(
+        **base, gap=ContactGap.NO_ADDRESS_ON_FETCHED_PAGES,
+        detail=f"{pages} pages parsed, no address of any kind found",
+    )
+
+
+def diagnose_all(session: Session, *, only_unreachable: bool = True) -> list[BuyerDiagnosis]:
+    """Diagnose every buyer, or only the ones without a usable contact."""
+    stmt = select(Person).where(Person.buyer_tier != BuyerTier.NON_BUYER)
+    if only_unreachable:
+        stmt = stmt.join(
+            Prospect, Prospect.person_id == Person.id, isouter=True
+        ).where(
+            (Prospect.id.is_(None))
+            | (Prospect.status != ProspectStatus.ACCEPTED)
+        )
+    people = session.execute(stmt).scalars().unique().all()
+    return [diagnose_buyer(session, person) for person in people]
+
+
+def gap_distribution(diagnoses: list[BuyerDiagnosis]) -> list[dict[str, Any]]:
+    """Counts per gap, most common first — the thing that decides what to build."""
+    counts: dict[ContactGap, int] = {}
+    for diagnosis in diagnoses:
+        counts[diagnosis.gap] = counts.get(diagnosis.gap, 0) + 1
+    return [
+        {
+            "gap": gap.value,
+            "count": count,
+            "share": round(count / len(diagnoses), 3) if diagnoses else 0.0,
+            "remedy": GAP_REMEDY[gap],
+        }
+        for gap, count in sorted(counts.items(), key=lambda kv: -kv[1])
+    ]
