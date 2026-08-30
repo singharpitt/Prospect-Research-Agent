@@ -37,6 +37,7 @@ from app.core.geography import CITY_COUNTRY
 from app.core.normalize import (
     canonical_url,
     normalize_hostname,
+    normalize_org_name,
     normalize_person_name,
     registrable_domain,
 )
@@ -195,15 +196,22 @@ class ExtractionStats:
     buyer_titles: int = 0
     non_buyer_titles: int = 0
     people_named: int = 0
+    #: People named on the page who work somewhere else — testimonial credits,
+    #: quoted customers, advisory boards.
+    third_party_credits: int = 0
 
 
-def extract_people(html: str, *, source_url: str | None = None) -> list[BuyerCandidate]:
+def extract_people(
+    html: str, *, source_url: str | None = None, organization_name: str | None = None
+) -> list[BuyerCandidate]:
     """Extract buyer candidates from a page."""
-    return extract_people_with_stats(html, source_url=source_url)[0]
+    return extract_people_with_stats(
+        html, source_url=source_url, organization_name=organization_name
+    )[0]
 
 
 def extract_people_with_stats(
-    html: str, *, source_url: str | None = None
+    html: str, *, source_url: str | None = None, organization_name: str | None = None
 ) -> tuple[list[BuyerCandidate], ExtractionStats]:
     """Extract buyer candidates and report what was filtered out.
 
@@ -223,10 +231,29 @@ def extract_people_with_stats(
 
     for candidate in _from_json_ld(tree, source_url):
         candidates.setdefault(_key(candidate), candidate)
-    for candidate in _from_dom(tree, source_url, stats):
+    page_host = normalize_hostname(source_url or "") or None
+    for candidate in _from_dom(tree, source_url, stats, page_host):
         candidates.setdefault(_key(candidate), candidate)
     for candidate in _from_inline_text(tree, source_url):
         candidates.setdefault(_key(candidate), candidate)
+
+    # Drop anyone who works somewhere else. A testimonial credit has exactly
+    # the shape of a team heading, and attributing a quoted customer to the
+    # company quoting them is a confidently wrong record — worse than no
+    # record, because everything downstream trusts it.
+    #
+    # Two independent signals, either sufficient: the title names a different
+    # company, or the markup labels the surrounding block as a testimonial.
+    # The second matters because the employer is often only in the quote, not
+    # in the title — observed live, Metabase's homepage credited
+    # "Peer Richelsen, Co-founder" whose company appears nowhere in the title.
+    if organization_name:
+        for key, candidate in list(candidates.items()):
+            employer = names_a_different_employer(candidate.title, organization_name)
+            quoted = candidate.extras.get("in_quotation_context")
+            if employer or quoted:
+                stats.third_party_credits += 1
+                del candidates[key]
 
     stats.buyer_titles = len(candidates)
     stats.people_named = len(candidates)
@@ -363,7 +390,10 @@ _NAME_TAGS = (
 
 
 def _from_dom(
-    tree: HTMLParser, source_url: str | None, stats: ExtractionStats | None = None
+    tree: HTMLParser,
+    source_url: str | None,
+    stats: ExtractionStats | None = None,
+    page_host: str | None = None,
 ) -> list[BuyerCandidate]:
     found: list[BuyerCandidate] = []
 
@@ -404,6 +434,11 @@ def _from_dom(
                         locator=f"{node.tag} (name, title in one element)",
                         context=text,
                         linkedin_url=_linkedin_near(node),
+                        extras={
+                            "in_quotation_context": _is_third_party_credit(
+                                node, pair_title, page_host
+                            )
+                        },
                     )
                 )
                 continue
@@ -429,6 +464,8 @@ def _from_dom(
         if not name:
             continue
 
+        quoted = _is_third_party_credit(node, text, page_host)
+
         # Deliberately no node-identity dedup here. selectolax hands out
         # short-lived wrapper objects, so id() is recycled by the garbage
         # collector mid-traversal and silently skipped real people. Dedup
@@ -440,12 +477,12 @@ def _from_dom(
                 classification=classification,
                 # A layout inference: correct on well-structured team pages,
                 # wrong on unusual ones, so it sits below JSON-LD.
-                confidence=0.65,
+                confidence=0.35 if quoted else 0.65,
                 source_url=source_url,
                 locator=f"{node.tag} (DOM proximity)",
                 context=f"{name} — {text}",
                 linkedin_url=_linkedin_near(node),
-                extras=_contact_near(node, name),
+                extras={**_contact_near(node, name), "in_quotation_context": quoted},
             )
         )
 
@@ -455,14 +492,119 @@ def _from_dom(
 # Elements that mark a quotation or a credit rather than a staff listing.
 _QUOTE_ANCESTORS = frozenset({"blockquote", "cite", "figure", "figcaption", "q"})
 
+# Class/attribute fragments that mark testimonial and social-proof widgets.
+# Real pages label these; the markup is the strongest signal available that a
+# person named here works somewhere else.
+_QUOTE_CLASS_HINTS = (
+    "testimonial", "quote", "review", "tweet", "social-proof", "socialproof",
+    "customer-story", "case-study", "logos", "endorsement", "praise",
+)
 
-def _is_third_party_credit(node: Node, title: str) -> bool:
+# Domains that are where a quote lives rather than where a person works.
+_QUOTE_SOURCE_DOMAINS = frozenset(
+    {"twitter.com", "x.com", "mastodon.social", "bsky.app", "threads.net",
+     "producthunt.com", "news.ycombinator.com", "reddit.com", "youtube.com"}
+)
+
+
+def _links_off_site(href: str | None, page_host: str | None) -> bool:
+    """Does this link leave the site being crawled?
+
+    A person's name wrapped in an off-site link is being *cited*, not listed.
+    When the page's own host is unknown the check is limited to the domains
+    that only ever host quotes, so it cannot start dropping real people from a
+    caller that did not supply context.
+    """
+    if not href:
+        return False
+    registrable = registrable_domain(href)
+    if not registrable:
+        return False
+    if registrable in _QUOTE_SOURCE_DOMAINS:
+        return True
+    if not page_host:
+        return False
+    return registrable != (registrable_domain(page_host) or page_host)
+
+
+# A title that names an employer: "Co-founder and CEO at Hugging Face",
+# "Co-founder, Cal.com". The "of" form is deliberately absent — "Head of Sales"
+# and "VP of Engineering" name a function, not a company.
+_EMPLOYER_IN_TITLE_RE = re.compile(
+    r"(?:\s+at\s+|\s*@\s*|,\s*)([A-Z][\w&.'\-]*(?:\s+[A-Z][\w&.'\-]*){0,3})\s*$"
+)
+
+# Trailing segments that look like an employer but are a region, a team or a
+# legal form.
+_NOT_AN_EMPLOYER = frozenset(
+    {
+        "emea", "apac", "amer", "americas", "uk", "us", "usa", "eu", "europe",
+        "asia", "global", "international", "north america", "latam", "dach",
+        "ltd", "limited", "inc", "llc", "gmbh", "sa", "sas", "bv", "ab", "plc",
+        "remote", "hybrid", "team", "group", "division", "office",
+    }
+)
+
+
+def names_a_different_employer(
+    title: str | None, organization_name: str | None
+) -> str | None:
+    """Return the employer a title names, when it is not this organization.
+
+    Testimonial credits are indistinguishable from team headings by layout —
+    a name beside a job title — and the only thing that separates them is that
+    the title names somebody else's company. Observed live: Plausible's
+    homepage yielded "Clem Delangue, Co-founder and CEO at Hugging Face" and
+    Metabase's yielded "Peer Richelsen, Co-founder, Cal.com", both stored as
+    buyers at the wrong company.
+    """
+    if not title or not organization_name:
+        return None
+
+    match = _EMPLOYER_IN_TITLE_RE.search(title.strip())
+    if not match:
+        return None
+
+    candidate = match.group(1).strip()
+    if candidate.lower() in _NOT_AN_EMPLOYER:
+        return None
+    # A trailing word that is itself part of the role is not an employer.
+    if classify_title(candidate).is_buyer:
+        return None
+
+    normalized_candidate = normalize_org_name(candidate)
+    normalized_org = normalize_org_name(organization_name)
+    if not normalized_candidate or not normalized_org:
+        return None
+
+    # Either direction of containment counts as the same company: "Acme" on
+    # "Acme Analytics Ltd"'s page is not a third party.
+    if (
+        normalized_candidate == normalized_org
+        or normalized_candidate in normalized_org
+        or normalized_org in normalized_candidate
+    ):
+        return None
+
+    return candidate
+
+
+def _is_third_party_credit(
+    node: Node, title: str, page_host: str | None = None
+) -> bool:
     """Does this look like someone at another company being quoted?
 
-    Two signals, either sufficient: the element sits inside a quotation, or the
-    title carries a trailing employer ("Chief Operating Officer, Globex"). Both
-    describe the shape of a testimonial credit, which is otherwise identical to
-    a team heading.
+    Several independent signals, any one sufficient, because testimonial
+    markup varies and a team heading is otherwise structurally identical:
+
+    * the element sits inside a quotation element;
+    * an ancestor's class labels a testimonial or social-proof widget;
+    * **the name is wrapped in a link that leaves this site** — a team page
+      links to internal profiles or to nothing, whereas a quote links to where
+      it was said. Observed live: Plausible's homepage wraps each credit in
+      ``<a href="https://twitter.com/robhope/status/…">``, and the widget's
+      class sat on a sibling rather than an ancestor, so nothing else caught it;
+    * the title names a different employer.
     """
     ancestor = node
     for _ in range(6):
@@ -470,6 +612,15 @@ def _is_third_party_credit(node: Node, title: str) -> bool:
         if ancestor is None:
             break
         if ancestor.tag in _QUOTE_ANCESTORS:
+            return True
+        # Real pages label their testimonial widgets; the class attribute is
+        # often the only structural signal available.
+        classes = (ancestor.attributes.get("class") or "").lower()
+        if any(hint in classes for hint in _QUOTE_CLASS_HINTS):
+            return True
+        if ancestor.tag == "a" and _links_off_site(
+            ancestor.attributes.get("href"), page_host
+        ):
             return True
 
     # "Chief Operating Officer, Globex Industries" — the trailing segment is

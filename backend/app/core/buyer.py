@@ -59,6 +59,9 @@ _FUNCTION_RE = [(name, re.compile(pattern, re.IGNORECASE)) for name, pattern in 
 DISQUALIFYING_PATTERNS = [
     # Delivery roles that borrow an ownership word.
     r"\b(product|process|service|platform|feature|delivery|scrum)\s+owner\b",
+    # "Principal"/"Lead" as a seniority prefix on an individual contributor.
+    r"\b(principal|lead|staff|senior)\s+(product|software|engineer|designer"
+    r"|developer|architect|scientist|analyst|researcher|writer|recruiter)\b",
     # Support roles that name the executive they support.
     r"\b(executive |personal |administrative )?assistant\b",
     r"\bsecretar(y|ial)\b(?!.*\bcompany secretary\b)",
@@ -116,7 +119,16 @@ TITLE_RULES: list[TitleRule] = [
     _rule(r"(?<!vice )(?<!vice-)(?<!vice)\bpresident\b", BuyerTier.TIER_1, 3, "president"),
     _rule(r"\bpartner\b", BuyerTier.TIER_1, 4, "partner"),
     _rule(r"\bproprietor\b", BuyerTier.TIER_1, 4, "proprietor"),
-    _rule(r"\bprincipal\b", BuyerTier.TIER_1, 5, "principal"),
+    # "Principal" alone is an owner at a firm; "Principal Product Designer" is
+    # a seniority prefix on an individual contributor. Same shape as the
+    # product-owner problem: a word that means ownership only when it stands
+    # on its own. Observed live on a consultancy's team page.
+    _rule(
+        r"\bprincipal\b(?!\s+(?:product|software|engineer|designer|developer"
+        r"|architect|scientist|analyst|researcher|data|security|solutions"
+        r"|technical|program|programme|writer|recruiter|consultant))",
+        BuyerTier.TIER_1, 5, "principal",
+    ),
 
     # --- Tier 2: the C-suite ---------------------------------------------
     _rule(r"\bchief \w+([ -]\w+)? officer\b", BuyerTier.TIER_2, 10, "chief officer"),

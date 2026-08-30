@@ -146,6 +146,23 @@ class TestRealWorldRegressions:
 
     @pytest.mark.parametrize(
         "title",
+        ["Principal Product Designer", "Principal Engineer", "Principal Consultant",
+         "Lead Software Engineer", "Staff Designer", "Senior Data Scientist"],
+    )
+    def test_a_seniority_prefix_is_not_ownership(self, title):
+        """Observed live on a consultancy's team page: "Principal Product
+        Designer" classified as a Tier 1 owner. Same shape as the
+        product-owner problem — a word that means ownership only alone."""
+        assert classify_title(title).tier == BuyerTier.NON_BUYER
+
+    @pytest.mark.parametrize(
+        "title", ["Principal", "Managing Principal", "Founder and Principal"]
+    )
+    def test_a_real_principal_still_classifies(self, title):
+        assert classify_title(title).tier == BuyerTier.TIER_1
+
+    @pytest.mark.parametrize(
+        "title",
         ["Owner", "Business Owner", "Owner and Director", "Founder and Owner"],
     )
     def test_a_real_owner_still_classifies(self, title):

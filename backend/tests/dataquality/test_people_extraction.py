@@ -240,6 +240,132 @@ class TestRealWorldRegressions:
         assert "is our" not in (person.title or "")
 
 
+class TestThirdPartyCredits:
+    """A quoted customer is not a buyer at the company quoting them.
+
+    Observed live: Plausible's homepage yielded "Clem Delangue, Co-founder and
+    CEO at Hugging Face" and Metabase's yielded "Peer Richelsen, Co-founder,
+    Cal.com" — both stored as buyers at the wrong company. Seven of
+    thirty-eight buyers were people who work somewhere else.
+    """
+
+    TESTIMONIAL = """
+    <html><body>
+      <div class="testimonials">
+        <div class="tweet-card">
+          <p>Plausible is exactly what we needed.</p>
+          <span>Clem Delangue</span>
+          <span>Co-founder and CEO at Hugging Face</span>
+        </div>
+      </div>
+      <div class="team">
+        <h3>Marko Saric</h3>
+        <p>Co-founder</p>
+      </div>
+    </body></html>
+    """
+
+    def test_a_quoted_customer_is_not_extracted_as_a_buyer(self):
+        names = {
+            p.full_name
+            for p in extract_people(self.TESTIMONIAL, organization_name="Plausible")
+        }
+        assert "Clem Delangue" not in names
+
+    def test_the_actual_team_member_survives(self):
+        names = {
+            p.full_name
+            for p in extract_people(self.TESTIMONIAL, organization_name="Plausible")
+        }
+        assert "Marko Saric" in names
+
+    @pytest.mark.parametrize(
+        "title,organization,expected",
+        [
+            ("Co-founder and CEO at Hugging Face", "Plausible", "Hugging Face"),
+            ("Co-founder, Cal.com", "Metabase", "Cal.com"),
+            ("CTO at Acme", "Acme", None),
+            ("Chief Executive Officer, Acme Analytics Ltd", "Acme Analytics", None),
+            ("Head of Sales", "Acme", None),
+            ("VP of Engineering", "Acme", None),
+            ("Head of Sales, EMEA", "Acme", None),
+            ("Managing Director, Ltd", "Acme", None),
+        ],
+    )
+    def test_employer_detection(self, title, organization, expected):
+        from app.extraction.people import names_a_different_employer
+
+        assert names_a_different_employer(title, organization) == expected
+
+    def test_a_function_is_never_mistaken_for_an_employer(self):
+        """"of" is excluded deliberately: "Head of Sales" names a function."""
+        from app.extraction.people import names_a_different_employer
+
+        for title in ("Head of Sales", "VP of Engineering", "Director of Finance"):
+            assert names_a_different_employer(title, "Acme") is None
+
+    # Plausible's homepage wraps each credit in a link to the tweet it came
+    # from, and the widget's class sits on a sibling rather than an ancestor —
+    # so nothing but the off-site link identifies it.
+    CITED_BY_LINK = """
+    <html><body>
+      <div class="card">
+        <a class="flex" href="https://twitter.com/robhope/status/1351465826109558784">
+          <div><div class="font-bold">Rob Hope</div>
+               <div class="text-xs">Product designer and founder</div></div>
+        </a>
+      </div>
+      <div class="team">
+        <a href="/team/uku"><h3>Uku Taht</h3><p>Co-founder</p></a>
+      </div>
+    </body></html>
+    """
+
+    def test_a_name_wrapped_in_an_off_site_link_is_a_citation(self):
+        """A team page links to internal profiles; a quote links to where it
+        was said."""
+        names = {
+            p.full_name
+            for p in extract_people(
+                self.CITED_BY_LINK,
+                source_url="https://plausible.io/",
+                organization_name="Plausible",
+            )
+        }
+        assert "Rob Hope" not in names
+
+    def test_an_internal_profile_link_is_not_a_citation(self):
+        names = {
+            p.full_name
+            for p in extract_people(
+                self.CITED_BY_LINK,
+                source_url="https://plausible.io/",
+                organization_name="Plausible",
+            )
+        }
+        assert "Uku Taht" in names
+
+    def test_quote_hosts_are_recognised_without_page_context(self):
+        """twitter.com only ever hosts the quote, never the employer, so it is
+        safe to treat as a citation even when the page host is unknown."""
+        from app.extraction.people import _links_off_site
+
+        assert _links_off_site("https://twitter.com/x/status/1", None) is True
+        assert _links_off_site("https://acme.com/team/jane", None) is False
+
+    def test_without_organization_context_nothing_is_dropped(self):
+        """The caller may not know whose page it is; that must not silently
+        discard everyone."""
+        names = {p.full_name for p in extract_people(self.TESTIMONIAL)}
+        assert "Clem Delangue" in names
+
+    def test_a_testimonial_widget_demotes_confidence_even_when_kept(self):
+        people = {
+            p.full_name: p for p in extract_people(self.TESTIMONIAL)
+        }
+        assert people["Clem Delangue"].confidence < people["Marko Saric"].confidence
+
+
 class TestTeamPageDiscovery:
     HOMEPAGE = """
     <html><body>

@@ -59,6 +59,9 @@ MAX_CONTACT_PAGES = 1
 # Conventional paths to probe when navigation yields nothing. Bounded because
 # each is a request against a host that may not have the page at all.
 MAX_CONVENTIONAL_PROBES = 3
+# How many stored pages to re-mine per organization. Bounded because parsing is
+# not free, and ordered largest-first so the richest capture is always included.
+MAX_STORED_DOCUMENTS = 12
 MAX_PAGE_BYTES = 1024 * 1024
 
 
@@ -101,10 +104,16 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
     homepage_url = f"https://{domain.hostname}/"
 
     def absorb(html: str, url: str) -> None:
-        found, page_stats = extract_people_with_stats(html, source_url=url)
+        # The extractor needs to know whose page this is: a testimonial credit
+        # has the same shape as a team heading, and the only thing separating
+        # them is whether the title names somebody else's company.
+        found, page_stats = extract_people_with_stats(
+            html, source_url=url, organization_name=organization.canonical_name
+        )
         candidates.extend(found)
         stats.titles_seen += page_stats.titles_seen
         stats.non_buyer_titles += page_stats.non_buyer_titles
+        stats.third_party_credits += page_stats.third_party_credits
 
         # Contact details come from the same pages, so they cost no extra
         # fetches: a homepage footer and a team page both routinely carry the
@@ -173,6 +182,16 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         pages_fetched += 1
         absorb(page.text, page.final_url)
 
+    # Re-read every version of this organization's pages that has ever been
+    # stored, not only what this run fetched. Two reasons, both observed live:
+    # a site can serve a thinner page on a later request (Dropbox returned a
+    # 477 KB about page carrying its whole leadership team, then a 142 KB one
+    # carrying none, and the pipeline silently lost eight buyers), and an
+    # improved extractor should be able to mine history without touching the
+    # network. This costs no request, no source load and no block risk, which
+    # is the entire argument for keeping raw evidence.
+    _absorb_stored_documents(session, organization, absorb)
+
     _store_contact_details(session, organization, source, contact)
 
     kept, rejected = select_buyers(candidates, policy)
@@ -207,6 +226,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             "pages_fetched": pages_fetched,
             "people_seen": stats.titles_seen,
             "filtered_as_non_buyers": stats.non_buyer_titles,
+            "filtered_as_third_party": stats.third_party_credits,
             "candidates_found": len(candidates),
             "buyers_identified": len(kept),
             "rejected": len(rejected) + stats.non_buyer_titles,
@@ -261,6 +281,47 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         "rejected": len(rejected),
         "policy": policy.band,
     }
+
+
+def _absorb_stored_documents(
+    session: Session,
+    organization: Organization,
+    absorb: Any,
+) -> int:
+    """Run extraction over previously stored pages for this organization."""
+    from app.core.evidence_store import read_document
+    from app.models.evidence import RawDocument
+
+    documents = session.execute(
+        select(RawDocument)
+        .where(RawDocument.organization_id == organization.id)
+        # Largest first: a richer capture of the same page is the one worth
+        # mining, and the size cap below then favours it.
+        .order_by(RawDocument.byte_size.desc())
+        .limit(MAX_STORED_DOCUMENTS)
+    ).scalars().all()
+
+    processed = 0
+    for document in documents:
+        if document.content_type and "html" not in document.content_type:
+            continue
+        try:
+            content = read_document(document)
+        except (FileNotFoundError, OSError) as exc:
+            log.info(
+                "buyers.stored_document_unreadable",
+                document_id=str(document.id), error=str(exc)[:120],
+            )
+            continue
+        absorb(content.decode("utf-8", errors="replace"), document.url_canonical)
+        processed += 1
+
+    if processed:
+        log.debug(
+            "buyers.stored_documents_mined",
+            organization=organization.canonical_name, documents=processed,
+        )
+    return processed
 
 
 def _store_contact_details(
