@@ -32,6 +32,7 @@ from app.extraction.contact import (
 from app.extraction.people import (
     EXTRACTOR_VERSION,
     ExtractionStats,
+    conventional_team_urls,
     extract_people_with_stats,
     find_team_page_urls,
 )
@@ -55,6 +56,9 @@ MAX_TEAM_PAGES = 2
 # One contact page is almost always enough; companies do not spread a
 # switchboard number across several.
 MAX_CONTACT_PAGES = 1
+# Conventional paths to probe when navigation yields nothing. Bounded because
+# each is a request against a host that may not have the page at all.
+MAX_CONVENTIONAL_PROBES = 3
 MAX_PAGE_BYTES = 1024 * 1024
 
 
@@ -117,6 +121,8 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             a for a in page_contact.addresses if a not in contact.addresses
         )
 
+    probed_urls: list[str] = []
+
     homepage = _fetch_page(session, organization, source, homepage_url)
     if homepage is not None:
         pages_fetched += 1
@@ -137,6 +143,23 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             continue
         pages_fetched += 1
         absorb(page.text, page.final_url)
+
+    # If the site's navigation did not lead anywhere useful, try the
+    # conventional paths directly. A company that publishes its founders at
+    # /about should not be buyer-less because its nav says "Story".
+    if _senior_count(candidates) < policy.sufficient_senior and homepage is not None:
+        tried = {homepage.final_url, *team_urls}
+        for url in conventional_team_urls(homepage.final_url, exclude=tried)[
+            :MAX_CONVENTIONAL_PROBES
+        ]:
+            if _senior_count(candidates) >= policy.sufficient_senior:
+                break
+            page = _fetch_page(session, organization, source, url)
+            if page is None:
+                continue
+            pages_fetched += 1
+            probed_urls.append(url)
+            absorb(page.text, page.final_url)
 
     # A contact page is worth fetching even when enough buyers were already
     # found: it is where the phone number lives, and a buyer with no way to
@@ -160,9 +183,11 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             stored += 1
 
     organization.last_enriched_at = datetime.now(timezone.utc)
-    if stored > 0 and organization.status == OrgStatus.QUALIFIED:
-        # ACTIVE means qualified *and* actionable: there is someone to contact.
-        organization.status = OrgStatus.ACTIVE
+    # Deliberately does *not* promote to ACTIVE. Storing a buyer is not the
+    # same as having someone an operator can act on, and an earlier version
+    # promoting here marked ICP-rejected organizations active — leaving the
+    # record contradicting its own scoring. prospect.evaluate owns that
+    # transition because only it knows whether a prospect was accepted.
 
     # Record the attempt itself, so "no buyers" is distinguishable from
     # "never looked" — which is the difference between a gap and a finding.
@@ -189,6 +214,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             "policy_band": policy.band,
             "policy_rationale": policy.rationale,
             "team_urls": team_urls[:MAX_TEAM_PAGES],
+            "probed_urls": probed_urls,
             "contact_urls": contact_urls[:MAX_CONTACT_PAGES],
             "phones_found": len(contact.phones),
             "contact_emails_found": len(contact.emails),
@@ -203,13 +229,23 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
     if source is not None:
         source.buyers_found = (source.buyers_found or 0) + stored
 
-    if stored > 0:
+    if kept:
         enqueue(
             session,
             "email.infer",
             {"organization_id": str(organization.id)},
             priority=organization.priority_score,
             dedup_key=f"email.infer:{organization.id}",
+        )
+        # Queued behind contact discovery but independently: a buyer with no
+        # reachable address is a `missing_contact` prospect, which is a
+        # finding worth recording rather than a silence.
+        enqueue(
+            session,
+            "prospect.evaluate",
+            {"organization_id": str(organization.id)},
+            priority=organization.priority_score - 1,
+            dedup_key=f"prospect.evaluate:{organization.id}",
         )
 
     log.info(
@@ -302,6 +338,85 @@ def _store_contact_details(
     ]
     if role_mailboxes and not organization.contact_email:
         organization.contact_email = role_mailboxes[0][:255]
+
+
+def _store_person_email(
+    session: Session,
+    organization: Organization,
+    source: Source | None,
+    person: Person,
+    candidate: BuyerCandidate,
+) -> None:
+    """Persist an address found *beside* this person.
+
+    This is the strongest contact evidence the platform can get for free: the
+    company published the address next to the individual it belongs to. It is
+    recorded here rather than left to the pattern-inference pass, which would
+    otherwise generate a guess for someone whose real address was on the page.
+    """
+    address = (candidate.extras or {}).get("email")
+    if not address or "@" not in address:
+        return
+
+    from app.core.email_validation import assess
+    from app.models.person import Email
+
+    acquisition = (candidate.extras or {}).get("acquisition", "observed")
+    assessment = assess(address, skip_dns=True)
+    if not assessment.syntax_valid or assessment.is_disposable:
+        return
+
+    existing = session.execute(
+        select(Email).where(
+            Email.organization_id == organization.id,
+            Email.address == assessment.address,
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        if existing.person_id is None:
+            existing.person_id = person.id
+        # An observation always outranks an inference, so upgrade in place.
+        if acquisition in ("observed", "structured"):
+            existing.acquisition_method = acquisition
+            existing.origin = "observed"
+            existing.pattern_used = None
+        return
+
+    session.add(
+        Email(
+            person_id=person.id,
+            organization_id=organization.id,
+            address=assessment.address[:255],
+            local_part=assessment.local_part[:128],
+            domain=assessment.domain[:255],
+            origin="observed",
+            acquisition_method=acquisition,
+            status=assessment.status,
+            syntax_valid=True,
+            is_role_account=assessment.is_role_account,
+            is_free_provider=assessment.is_free_provider,
+            confidence=0.85 if acquisition == "structured" else 0.8,
+        )
+    )
+    session.flush()
+
+    ev.record(
+        session,
+        subject_type="email",
+        subject_id=person.id,
+        organization_id=organization.id,
+        attribute="person.email",
+        value=assessment.address,
+        value_json={"acquisition": acquisition, "attributed_to": person.full_name},
+        source_id=source.id if source else None,
+        source_url=candidate.source_url,
+        collector="people_extractor",
+        collector_version=EXTRACTOR_VERSION,
+        confidence=0.85,
+        extraction_locator=candidate.locator,
+        context_snippet=f"published beside {person.full_name}",
+    )
 
 
 def _open_roles(session: Session, organization: Organization) -> int | None:
@@ -408,6 +523,45 @@ def _persist(
         created = True
 
     session.flush()
+
+    # After the flush, because both need the person's id.
+    if candidate.extras.get("telephone") and not person.phone:
+        from app.extraction.contact import parse_phone
+
+        parsed = parse_phone(
+            candidate.extras["telephone"],
+            hint_regions=[organization.country_code] if organization.country_code else [],
+            locator="structured person telephone",
+        )
+        if parsed:
+            person.phone = parsed.e164[:64]
+
+    _store_person_email(session, organization, source, person, candidate)
+
+    # Two distinct claims, evidenced separately: that this person is
+    # associated with this organization at all, and that they hold this title.
+    # Acceptance weighs them independently because they can be supported to
+    # very different degrees.
+    ev.record(
+        session,
+        subject_type="person",
+        subject_id=person.id,
+        organization_id=organization.id,
+        attribute="person.employment",
+        value=organization.canonical_name,
+        value_json={
+            "organization_id": str(organization.id),
+            "domain": organization.primary_domain,
+            "observed_on": candidate.source_url,
+        },
+        source_id=source.id if source else None,
+        source_url=candidate.source_url,
+        collector="people_extractor",
+        collector_version=EXTRACTOR_VERSION,
+        confidence=candidate.confidence,
+        extraction_locator=candidate.locator,
+        context_snippet=candidate.context,
+    )
 
     ev.record(
         session,

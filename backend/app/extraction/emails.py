@@ -42,6 +42,32 @@ _IGNORED_DOMAINS = frozenset(
 )
 _IGNORED_LOCAL_PREFIXES = ("noreply", "no-reply", "donotreply", "mailer-daemon")
 
+# Fragments of JSON/JS escaping that the regex happily absorbs into a local
+# part. Observed live: "u003esales@stripe.com" — the \u003e ("&gt;") of an
+# escaped HTML tag inside embedded JSON.
+_ESCAPE_ARTEFACT_RE = re.compile(
+    r"^(u00[0-9a-f]{2}|x[0-9a-f]{2}|amp|quot|lt|gt|nbsp|039|8217)", re.IGNORECASE
+)
+
+# Machine addresses: bounce handlers, per-message tracking, ESP subdomains.
+# They deliver perfectly and reach nobody.
+_MACHINE_LOCAL_RE = re.compile(r"^[0-9a-f]{16,}$|^[a-z0-9]{20,}$", re.IGNORECASE)
+_MACHINE_SUBDOMAINS = (
+    "mail.", "email.", "e.", "d.", "m.", "click.", "link.", "track.",
+    "send.", "mailer.", "notify.", "bounce.", "reply.", "inbound.",
+)
+
+# Placeholder addresses from documentation and code samples. A vendor's API
+# docs are full of realistic-looking people who do not exist.
+_SAMPLE_LOCAL_PARTS = frozenset(
+    {
+        "jenny.rosen", "jane.doe", "john.doe", "jane.smith", "john.smith",
+        "jane.diaz", "test", "testing", "sample", "example", "demo",
+        "user", "username", "customer", "someone", "yourname", "your.name",
+        "first.last", "firstname.lastname", "foo", "bar", "baz", "changeme",
+    }
+)
+
 # File extensions that the address regex matches inside asset filenames.
 _ASSET_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".css", ".js")
 
@@ -103,9 +129,18 @@ def _is_plausible(address: str, restrict_to_domain: str | None) -> bool:
         return False
     if any(local_part.startswith(prefix) for prefix in _IGNORED_LOCAL_PREFIXES):
         return False
+    if _ESCAPE_ARTEFACT_RE.match(local_part):
+        return False
+    if _MACHINE_LOCAL_RE.match(local_part):
+        return False
+    if local_part in _SAMPLE_LOCAL_PARTS:
+        return False
 
     normalized_domain = normalize_hostname(domain)
     if not normalized_domain or normalized_domain in _IGNORED_DOMAINS:
+        return False
+    # An address on a sending subdomain is infrastructure, not a person.
+    if any(normalized_domain.startswith(prefix) for prefix in _MACHINE_SUBDOMAINS):
         return False
 
     if restrict_to_domain:

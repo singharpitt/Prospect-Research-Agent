@@ -6,7 +6,10 @@ from app.workers.handlers import (  # noqa: F401
     domains,
     emails,
     maintenance,
+    prospects,
     scoring,
 )
 
-__all__ = ["buyers", "discovery", "domains", "emails", "maintenance", "scoring"]
+__all__ = [
+    "buyers", "discovery", "domains", "emails", "maintenance", "prospects", "scoring",
+]

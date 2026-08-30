@@ -26,7 +26,13 @@ from app.core.evidence_store import store_stats
 from app.db import get_db
 from app.jobq import enqueue, queue_stats
 from app.logging_setup import get_logger
-from app.models.base import BuyerTier, DomainStatus, EmailStatus, OrgStatus
+from app.models.base import (
+    BuyerTier,
+    DomainStatus,
+    EmailStatus,
+    OrgStatus,
+    ProspectStatus,
+)
 from app.models.evidence import Evidence, RawDocument, Source
 from app.models.ops import HostHealth, MergeDecision
 from app.models.organization import Domain, Organization
@@ -71,7 +77,23 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
     documents = store_stats(db)
     now = datetime.now(timezone.utc)
 
+    from app.models.base import ProspectStatus
+    from app.models.prospect import Prospect
+
+    def count_prospects(status: ProspectStatus | None = None) -> int:
+        stmt = select(func.count(Prospect.id))
+        if status is not None:
+            stmt = stmt.where(Prospect.status == status)
+        return db.execute(stmt).scalar_one()
+
     return DashboardStats(
+        prospects_total=count_prospects(),
+        prospects_accepted=count_prospects(ProspectStatus.ACCEPTED),
+        prospects_missing_contact=count_prospects(ProspectStatus.MISSING_CONTACT),
+        prospects_insufficient_evidence=count_prospects(
+            ProspectStatus.INSUFFICIENT_EVIDENCE
+        ),
+        prospects_rejected=count_prospects(ProspectStatus.REJECTED),
         organizations_total=db.execute(
             select(func.count(Organization.id)).where(
                 Organization.status != OrgStatus.MERGED
@@ -214,13 +236,17 @@ def get_queue(db: Session = Depends(get_db)) -> list[QueueStat]:
 # --- Export ---------------------------------------------------------------
 
 EXPORT_COLUMNS = [
-    "organization_id", "company", "domain", "country", "industry",
-    "employee_count", "icp_score", "icp_tier", "status",
-    "buyer_name", "buyer_title", "buyer_tier", "buyer_function",
-    "email", "email_status", "email_origin",
-    "phone", "phone_source", "company_email", "company_address",
-    "linkedin_url", "top_signal", "confidence", "evidence_count",
-    "first_seen_at", "last_seen_at", "evidence_url",
+    # Person first: the export's unit is a prospect, not a company.
+    "prospect_id", "status", "confidence",
+    "full_name", "title", "buyer_tier", "function", "buyer_relevance",
+    "email", "email_status", "email_acquisition",
+    "phone", "linkedin_url",
+    "company", "domain", "country", "industry", "size_band", "employee_count",
+    "icp_score", "company_email", "company_address",
+    "organization_confidence", "identity_confidence", "role_confidence",
+    "contact_confidence", "blocked_on",
+    "source", "evidence_count", "first_accepted_at", "last_evaluated_at",
+    "evidence_url",
 ]
 
 
@@ -228,47 +254,42 @@ EXPORT_COLUMNS = [
 def export_prospects(
     db: Session = Depends(get_db),
     limit: int = Query(10_000, ge=1, le=100_000),
-    min_icp: float = Query(0.0, ge=0, le=100),
-    status: str = Query("qualified,active"),
+    status: str = Query("accepted"),
+    min_confidence: float = Query(0.0, ge=0, le=1),
 ) -> StreamingResponse:
-    """Export prospects as CSV.
+    """Export prospects as CSV — one row per person.
 
-    Every row carries an ``evidence_url`` pointing back at the provenance for
-    that organization, so an exported record remains traceable to what it was
-    derived from (spec §46) rather than becoming an unattributed list.
+    Defaults to `accepted` only, because that is what the product is for. Other
+    statuses are exportable on request so an operator can work the gaps:
+    `missing_contact` is a list of the right people who need an address,
+    `insufficient_evidence` is a list of records that need corroboration.
 
-    Suppressed organizations and domains are excluded here rather than at
-    ingest, so a suppression added later still takes effect on export.
+    Every row carries `blocked_on` and the four confidence axes, so a rejected
+    or incomplete row explains itself rather than arriving as a mystery, and
+    `evidence_url` links back to the provenance (spec §46).
+
+    Suppressed prospects are excluded here rather than at ingest, so a
+    suppression added later still takes effect on export.
     """
-    from app.models.person import SuppressionEntry
+    from app.models.prospect import Prospect
 
     statuses = [s.strip() for s in status.split(",") if s.strip()]
-    suppressed_domains = set(
-        db.execute(
-            select(SuppressionEntry.value_normalized).where(
-                SuppressionEntry.entry_type == "domain"
-            )
-        ).scalars().all()
-    )
-    suppressed_orgs = set(
-        db.execute(
-            select(SuppressionEntry.value_normalized).where(
-                SuppressionEntry.entry_type == "organization"
-            )
-        ).scalars().all()
-    )
 
-    organizations = db.execute(
-        select(Organization)
+    rows = db.execute(
+        select(Prospect)
         .where(
-            Organization.status.in_(statuses),
-            Organization.icp_score >= min_icp,
+            Prospect.status.in_(statuses),
+            Prospect.status != ProspectStatus.SUPPRESSED,
+            Prospect.confidence >= min_confidence,
         )
-        .order_by(Organization.priority_score.desc().nullslast())
+        .order_by(Prospect.confidence.desc().nullslast(), Prospect.full_name)
         .limit(limit)
     ).scalars().all()
 
-    def rows():
+    organization_cache: dict[Any, Organization] = {}
+    person_cache: dict[Any, Person] = {}
+
+    def stream():
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(EXPORT_COLUMNS)
@@ -276,94 +297,56 @@ def export_prospects(
         buffer.seek(0)
         buffer.truncate(0)
 
-        for org in organizations:
-            if org.primary_domain in suppressed_domains:
-                continue
-            if str(org.id) in suppressed_orgs:
-                continue
+        for prospect in rows:
+            organization = organization_cache.get(prospect.organization_id)
+            if organization is None:
+                organization = db.get(Organization, prospect.organization_id)
+                organization_cache[prospect.organization_id] = organization
+            person = person_cache.get(prospect.person_id)
+            if person is None:
+                person = db.get(Person, prospect.person_id)
+                person_cache[prospect.person_id] = person
 
-            evidence_count = db.execute(
-                select(func.count(Evidence.id)).where(Evidence.organization_id == org.id)
-            ).scalar_one()
-            signal_text = db.execute(
-                select(Evidence.value_text)
-                .where(
-                    Evidence.organization_id == org.id,
-                    Evidence.attribute == "organization.open_roles",
-                )
-                .limit(1)
-            ).scalar_one_or_none()
+            reasons = prospect.acceptance_reasons or {}
+            blocked = ", ".join(reasons.get("blocking_failures", []))
 
-            people = db.execute(
-                select(Person)
-                .where(
-                    Person.organization_id == org.id,
-                    Person.buyer_tier != BuyerTier.NON_BUYER,
-                )
-                .order_by(Person.seniority_rank.asc())
-            ).scalars().all()
-
-            evidence_url = f"/api/organizations/{org.id}/evidence"
-            base = [
-                str(org.id), org.canonical_name, org.primary_domain or "",
-                org.country_code or "", org.industry or "",
-                org.employee_count or "", org.icp_score or "",
-                _tier(org.icp_score), str(org.status),
-            ]
-            tail = [
-                org.contact_email or "",
-                (org.headquarters_address or "").replace("\n", " "),
-            ]
-            trailer = [
-                signal_text or "", evidence_count,
-                org.first_seen_at or "", org.last_seen_at or "", evidence_url,
-            ]
-
-            if not people:
-                # An organization with no buyer yet is still a real prospect
-                # record; omitting it would hide qualified companies from the
-                # export purely because enrichment has not caught up.
-                writer.writerow(
-                    base
-                    + ["", "", "", "", "", "", ""]
-                    + [org.phone or "", "organization" if org.phone else ""]
-                    + tail
-                    + [""]
-                    + [trailer[0], org.identity_confidence, *trailer[1:]]
-                )
-            for person in people:
-                email = person.emails[0] if person.emails else None
-                if email and email.address in suppressed_domains:
-                    continue
-                # A buyer with no direct line still gets the company's number:
-                # a prospect you cannot reach is not a prospect, and the column
-                # records which of the two it is.
-                phone = person.phone or org.phone or ""
-                phone_source = (
-                    "person" if person.phone else "organization" if org.phone else ""
-                )
-                writer.writerow(
-                    base
-                    + [
-                        person.full_name, person.title_raw or "",
-                        str(person.buyer_tier), person.function or "",
-                        email.address if email else "",
-                        str(email.status) if email else "",
-                        email.origin if email else "",
-                    ]
-                    + [phone, phone_source]
-                    + tail
-                    + [person.linkedin_url or ""]
-                    + [trailer[0], round(person.confidence, 3), *trailer[1:]]
-                )
-
+            writer.writerow(
+                [
+                    str(prospect.id), str(prospect.status), round(prospect.confidence, 3),
+                    prospect.full_name, prospect.title or "",
+                    str(prospect.buyer_tier), prospect.function or "",
+                    round(prospect.buyer_relevance, 3),
+                    prospect.email_address or "", prospect.email_status or "",
+                    prospect.email_acquisition or "",
+                    prospect.phone or "",
+                    (person.linkedin_url if person else "") or "",
+                    prospect.company_name, prospect.domain or "",
+                    prospect.country_code or "",
+                    (organization.industry if organization else "") or "",
+                    prospect.size_band or "",
+                    (organization.employee_count if organization else "") or "",
+                    prospect.icp_score or "",
+                    (organization.contact_email if organization else "") or "",
+                    ((organization.headquarters_address if organization else "") or "").replace("\n", " "),
+                    round(prospect.organization_confidence, 3),
+                    round(prospect.identity_confidence, 3),
+                    round(prospect.role_confidence, 3),
+                    round(prospect.contact_confidence, 3),
+                    blocked,
+                    prospect.origin_source_key or "",
+                    prospect.evidence_count,
+                    prospect.first_accepted_at or "",
+                    prospect.last_evaluated_at or "",
+                    f"/api/prospects/{prospect.id}",
+                ]
+            )
             yield buffer.getvalue()
             buffer.seek(0)
             buffer.truncate(0)
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     return StreamingResponse(
-        rows(),
+        stream(),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="prospects-{stamp}.csv"'},
     )
@@ -416,6 +399,17 @@ def metrics(db: Session = Depends(get_db)) -> str:
                 "Age of the oldest pending job",
                 f'{{job_type="{stat["job_type"]}"}}',
             )
+
+    from app.models.prospect import Prospect as _Prospect
+
+    for status_value in ProspectStatus:
+        count = db.execute(
+            select(func.count(_Prospect.id)).where(_Prospect.status == status_value)
+        ).scalar_one()
+        gauge(
+            "pra_prospects", count, "Prospects by acceptance status",
+            f'{{status="{status_value.value}"}}',
+        )
 
     gauge(
         "pra_hosts_banned",

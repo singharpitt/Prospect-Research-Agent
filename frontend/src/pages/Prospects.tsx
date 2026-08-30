@@ -1,40 +1,58 @@
 /**
  * The prospect table — the product's principal view.
  *
- * Design intent: maximum rows on screen, every column earning its width, and
- * uncertainty visible in the row itself rather than hidden behind a click.
- * Filters live in the URL so a view can be shared or reloaded.
+ * One row per **person**, not per company. The organization is context on the
+ * prospect, which is the right direction: a company is an input, a qualified
+ * decision maker with a way to reach them is the output.
+ *
+ * The funnel strip above the table exists because "where are prospects being
+ * lost?" is the question this product is really answering, and it is invisible
+ * from a list of accepted rows alone.
  */
 
 import { useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 
-import { api, type OrganizationSummary, type Paginated } from "../lib/api";
-import { ago, absolute, flag, num } from "../lib/format";
-import { Empty, ErrorBox, Loading, Score, StatusPill } from "../components/primitives";
+import { api, type ProspectListResponse, type ProspectSummary } from "../lib/api";
+import { ago, absolute, flag, num, percent } from "../lib/format";
+import { Empty, ErrorBox, Loading, Pill, Score } from "../components/primitives";
 
 const PAGE_SIZE = 100;
 
-const COLUMNS: {
-  key: string;
-  label: string;
-  sortable?: boolean;
-  numeric?: boolean;
-  width?: number;
-}[] = [
-  { key: "name", label: "Company", sortable: true },
-  { key: "domain", label: "Domain" },
-  { key: "country", label: "Country", width: 90 },
-  { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 100 },
-  { key: "status", label: "Status", width: 100 },
-  { key: "buyers", label: "Buyers", numeric: true, width: 72 },
-  { key: "phone", label: "Phone", width: 150 },
-  { key: "contact", label: "Company email", width: 190 },
-  { key: "signal", label: "Signal" },
-  { key: "evidence", label: "Evidence", numeric: true, width: 84 },
-  { key: "last_seen_at", label: "Seen", sortable: true, width: 84 },
-  { key: "refresh_due_at", label: "Refresh", sortable: true, width: 92 },
+const STATUS_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "neutral"> = {
+  accepted: "ok",
+  missing_contact: "warn",
+  insufficient_evidence: "info",
+  rejected: "bad",
+  suppressed: "neutral",
+  pending: "neutral",
+};
+
+const STATUS_HELP: Record<string, string> = {
+  accepted: "Qualified person, reachable, with evidence behind every claim",
+  missing_contact: "The right person — we just cannot reach them yet",
+  insufficient_evidence: "Plausible, but not yet defensible",
+  rejected: "Wrong person or wrong organization",
+  suppressed: "On the do-not-contact list",
+  pending: "Not yet evaluated",
+};
+
+const COLUMNS = [
+  { key: "name", label: "Prospect", sortable: true },
+  { key: "title", label: "Title" },
+  { key: "tier", label: "Tier", width: 74 },
+  { key: "company", label: "Company", sortable: true },
+  { key: "country", label: "Country", width: 86 },
+  { key: "size", label: "Size", width: 92 },
+  { key: "email", label: "Email", width: 230 },
+  { key: "email_status", label: "Email state", width: 150 },
+  { key: "phone", label: "Phone", width: 140 },
+  { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 92 },
+  { key: "relevance", label: "Fit", sortable: true, numeric: true, width: 70 },
+  { key: "confidence", label: "Confidence", sortable: true, numeric: true, width: 108 },
+  { key: "status", label: "Status", width: 160 },
+  { key: "last_evaluated_at", label: "Checked", sortable: true, width: 88 },
 ];
 
 export default function Prospects() {
@@ -42,8 +60,10 @@ export default function Prospects() {
   const navigate = useNavigate();
 
   const q = params.get("q") ?? "";
-  const status = params.get("status") ?? "qualified,active";
-  const sort = params.get("sort") ?? "icp_score";
+  const status = params.get("status") ?? "accepted";
+  const tier = params.get("buyer_tier") ?? "";
+  const emailState = params.get("email_status") ?? "";
+  const sort = params.get("sort") ?? "confidence";
   const order = (params.get("order") ?? "desc") as "asc" | "desc";
   const page = Number(params.get("page") ?? "0");
 
@@ -53,7 +73,6 @@ export default function Prospects() {
       if (value === null || value === "") merged.delete(key);
       else merged.set(key, value);
     }
-    // Any filter change invalidates the current page offset.
     if (!("page" in next)) merged.delete("page");
     setParams(merged, { replace: true });
   }
@@ -62,19 +81,18 @@ export default function Prospects() {
     const search = new URLSearchParams();
     if (q) search.set("q", q);
     for (const s of status.split(",").filter(Boolean)) search.append("status", s);
+    for (const t of tier.split(",").filter(Boolean)) search.append("buyer_tier", t);
+    for (const e of emailState.split(",").filter(Boolean)) search.append("email_status", e);
     search.set("sort", sort);
     search.set("order", order);
     search.set("limit", String(PAGE_SIZE));
     search.set("offset", String(page * PAGE_SIZE));
     return search.toString();
-  }, [q, status, sort, order, page]);
+  }, [q, status, tier, emailState, sort, order, page]);
 
   const { data, isPending, isError, error, isFetching } = useQuery({
-    queryKey: ["organizations", query],
-    queryFn: () =>
-      api.get<Paginated<OrganizationSummary>>(`/api/organizations?${query}`),
-    // Keep the previous page visible while the next loads, so paging does not
-    // blank the table under the reader.
+    queryKey: ["prospects", query],
+    queryFn: () => api.get<ProspectListResponse>(`/api/prospects?${query}`),
     placeholderData: keepPreviousData,
   });
 
@@ -83,68 +101,107 @@ export default function Prospects() {
     else update({ sort: key, order: "desc" });
   }
 
+  const funnel = data?.funnel ?? {};
   const total = data?.total ?? 0;
   const lastPage = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
 
   return (
     <>
+      {/* The funnel, not a set of vanity counters: each step is a place
+          prospects are lost, and the last number is the product. */}
+      <div className="stats">
+        {[
+          ["Organizations", funnel.organizations, null],
+          ["Buyers found", funnel.buyers, null],
+          ["Accepted", funnel.accepted, "accepted"],
+          ["Missing contact", funnel.missing_contact, "missing_contact"],
+          ["Needs evidence", funnel.insufficient_evidence, "insufficient_evidence"],
+          ["Rejected", funnel.rejected, "rejected"],
+        ].map(([label, value, filter]) => (
+          <button
+            key={String(label)}
+            className="stat"
+            style={{
+              textAlign: "left", border: 0, borderRight: "1px solid var(--border)",
+              height: "auto", cursor: filter ? "pointer" : "default",
+              background: filter && status === filter ? "var(--bg-active)" : "transparent",
+            }}
+            onClick={() => filter && update({ status: String(filter) })}
+            disabled={!filter}
+          >
+            <div className="k">{String(label)}</div>
+            <div className="v">{num(Number(value ?? 0))}</div>
+          </button>
+        ))}
+      </div>
+
       <div className="toolbar">
         <input
           type="search"
-          placeholder="Search company or domain…"
+          placeholder="Search person, company, domain or email…"
           defaultValue={q}
           onChange={(e) => {
             const value = e.target.value;
-            // Debounce so typing does not fire a query per keystroke.
-            window.clearTimeout((window as any).__searchTimer);
-            (window as any).__searchTimer = window.setTimeout(
-              () => update({ q: value }),
-              250,
-            );
+            window.clearTimeout((window as any).__pSearch);
+            (window as any).__pSearch = window.setTimeout(() => update({ q: value }), 250);
           }}
         />
 
-        <div className="seg" role="group" aria-label="Status filter">
+        <div className="seg" role="group" aria-label="Buyer tier">
           {[
-            { value: "qualified,active", label: "Qualified" },
-            { value: "discovered,enriching", label: "In progress" },
-            { value: "rejected", label: "Rejected" },
-            { value: "", label: "All" },
+            { value: "", label: "All tiers" },
+            { value: "tier_1", label: "T1" },
+            { value: "tier_2", label: "T2" },
+            { value: "tier_3", label: "T3" },
+            { value: "tier_4", label: "T4" },
           ].map((option) => (
             <button
               key={option.label}
-              aria-pressed={status === option.value}
-              onClick={() => update({ status: option.value || null })}
+              aria-pressed={tier === option.value}
+              onClick={() => update({ buyer_tier: option.value || null })}
             >
               {option.label}
             </button>
           ))}
         </div>
 
-        <a
-          href={`/api/export/prospects.csv?status=${encodeURIComponent(status || "qualified,active")}`}
-          download
+        <select
+          value={emailState}
+          onChange={(e) => update({ email_status: e.target.value || null })}
+          aria-label="Email state"
         >
-          <button>Export CSV</button>
+          <option value="">Any email state</option>
+          <option value="deliverable">Deliverable</option>
+          <option value="accept_all">Accept-all</option>
+          <option value="role_account">Role mailbox</option>
+          <option value="unknown">Unknown</option>
+        </select>
+
+        <button onClick={() => update({ status: null, buyer_tier: null, email_status: null, q: null })}>
+          Clear
+        </button>
+
+        <a href={`/api/export/prospects.csv?status=${encodeURIComponent(status || "accepted")}`} download>
+          <button className="primary">Export CSV</button>
         </a>
 
         <div style={{ flex: 1 }} />
-        <span className="meta" style={{ color: "var(--text-faint)", fontSize: 'var(--fs-small)' }}>
+        <span style={{ color: "var(--text-faint)", fontSize: "var(--fs-small)" }}>
           {isFetching ? "updating… · " : ""}
-          {num(total)} {total === 1 ? "record" : "records"}
+          {num(total)} {total === 1 ? "prospect" : "prospects"}
         </span>
       </div>
 
       {isError ? (
-        <div className="pad">
-          <ErrorBox error={error} />
-        </div>
+        <div className="pad"><ErrorBox error={error} /></div>
       ) : isPending ? (
         <Loading what="prospects" />
       ) : total === 0 ? (
         <Empty>
-          No prospects match this view. Run a source from the Sources page to
-          start discovery.
+          No prospects in this view. Prospects are people — a company on its own
+          is not one. Try the <strong>Missing contact</strong> or{" "}
+          <strong>Needs evidence</strong> counters above to see where the
+          pipeline is losing them.
         </Empty>
       ) : (
         <>
@@ -155,20 +212,11 @@ export default function Prospects() {
                   {COLUMNS.map((column) => (
                     <th
                       key={column.key}
-                      className={[
-                        column.sortable ? "sortable" : "",
-                        column.numeric ? "num" : "",
-                      ].join(" ")}
+                      className={[column.sortable ? "sortable" : "", column.numeric ? "num" : ""].join(" ")}
                       style={column.width ? { width: column.width } : undefined}
-                      onClick={
-                        column.sortable ? () => toggleSort(column.key) : undefined
-                      }
+                      onClick={column.sortable ? () => toggleSort(column.key) : undefined}
                       aria-sort={
-                        sort === column.key
-                          ? order === "asc"
-                            ? "ascending"
-                            : "descending"
-                          : undefined
+                        sort === column.key ? (order === "asc" ? "ascending" : "descending") : undefined
                       }
                     >
                       {column.label}
@@ -180,63 +228,64 @@ export default function Prospects() {
                 </tr>
               </thead>
               <tbody>
-                {data.items.map((org) => (
-                  <tr
-                    key={org.id}
-                    className="clickable"
-                    onClick={() => navigate(`/organizations/${org.id}`)}
-                  >
-                    <td title={org.canonical_name}>
-                      <strong>{org.canonical_name}</strong>
+                {data.items.map((p: ProspectSummary) => (
+                  <tr key={p.id} className="clickable" onClick={() => navigate(`/prospects/${p.id}`)}>
+                    <td title={p.full_name}><strong>{p.full_name}</strong></td>
+                    <td title={p.title ?? ""} style={{ color: "var(--text-muted)" }}>
+                      {p.title ?? "—"}
                     </td>
-                    <td className="mono" title={org.primary_domain ?? ""}>
-                      {org.primary_domain ?? (
-                        <span style={{ color: "var(--text-faint)" }}>unresolved</span>
+                    <td>{p.buyer_tier.replace("tier_", "T").replace("non_buyer", "—")}</td>
+                    <td title={p.company_name}>{p.company_name}</td>
+                    <td>{p.country_code ? <>{flag(p.country_code)} {p.country_code}</> : "—"}</td>
+                    <td style={{ color: "var(--text-muted)" }}>{p.size_band ?? "—"}</td>
+                    <td className="mono" title={p.email_address ?? ""}>
+                      {p.email_address ? (
+                        <a href={`mailto:${p.email_address}`} onClick={(e) => e.stopPropagation()}>
+                          {p.email_address}
+                        </a>
+                      ) : (
+                        <span style={{ color: "var(--text-faint)" }}>—</span>
                       )}
                     </td>
                     <td>
-                      {org.country_code ? (
+                      {p.email_status ? (
                         <>
-                          {flag(org.country_code)} {org.country_code}
+                          {p.email_status}
+                          {/* An inferred address must never read as an observed
+                              one, so the distinction is on the row itself. */}
+                          {p.email_acquisition === "pattern_inferred" ? (
+                            <span
+                              title="Generated from the organization's observed address pattern — not seen directly"
+                              style={{ color: "var(--warn)", marginLeft: 5 }}
+                            >
+                              inferred
+                            </span>
+                          ) : null}
                         </>
                       ) : (
                         <span style={{ color: "var(--text-faint)" }}>—</span>
                       )}
                     </td>
-                    <td className="num">
-                      <Score value={org.icp_score} tier={org.icp_tier} />
-                    </td>
-                    <td>
-                      <StatusPill status={org.status} />
-                    </td>
-                    <td className="num">{org.buyer_count || "—"}</td>
                     <td className="mono">
-                      {org.phone ? (
-                        <a href={`tel:${org.phone}`} onClick={(e) => e.stopPropagation()}>
-                          {org.phone}
-                        </a>
-                      ) : (
-                        <span style={{ color: "var(--text-faint)" }}>—</span>
-                      )}
+                      {p.phone ? (
+                        <a href={`tel:${p.phone}`} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
+                      ) : "—"}
                     </td>
-                    <td className="mono" title={org.contact_email ?? ""}>
-                      {org.contact_email ? (
-                        <a
-                          href={`mailto:${org.contact_email}`}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {org.contact_email}
-                        </a>
-                      ) : (
-                        <span style={{ color: "var(--text-faint)" }}>—</span>
-                      )}
+                    <td className="num">
+                      <Score
+                        value={p.icp_score}
+                        tier={p.icp_score === null ? null
+                          : p.icp_score >= 75 ? "a" : p.icp_score >= 50 ? "b" : p.icp_score >= 30 ? "c" : "d"}
+                      />
                     </td>
-                    <td title={org.top_signal ?? ""} style={{ color: "var(--text-muted)" }}>
-                      {org.top_signal ?? "—"}
+                    <td className="num">{percent(p.buyer_relevance)}</td>
+                    <td className="num">{percent(p.confidence)}</td>
+                    <td>
+                      <Pill tone={STATUS_TONE[p.status] ?? "neutral"} title={STATUS_HELP[p.status]}>
+                        {p.status.replace(/_/g, " ")}
+                      </Pill>
                     </td>
-                    <td className="num">{num(org.evidence_count)}</td>
-                    <td title={absolute(org.last_seen_at)}>{ago(org.last_seen_at)}</td>
-                    <td title={absolute(org.refresh_due_at)}>{ago(org.refresh_due_at)}</td>
+                    <td title={absolute(p.last_evaluated_at)}>{ago(p.last_evaluated_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -248,13 +297,10 @@ export default function Prospects() {
               <button disabled={page <= 0} onClick={() => update({ page: String(page - 1) })}>
                 ← Previous
               </button>
-              <span style={{ fontSize: 'var(--fs-small)', color: "var(--text-muted)" }}>
+              <span style={{ fontSize: "var(--fs-small)", color: "var(--text-muted)" }}>
                 Page {page + 1} of {lastPage + 1}
               </span>
-              <button
-                disabled={page >= lastPage}
-                onClick={() => update({ page: String(page + 1) })}
-              >
+              <button disabled={page >= lastPage} onClick={() => update({ page: String(page + 1) })}>
                 Next →
               </button>
             </div>

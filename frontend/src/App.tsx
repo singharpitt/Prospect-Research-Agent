@@ -6,6 +6,8 @@ import { api, type DashboardStats } from "./lib/api";
 import { num } from "./lib/format";
 import Dashboard from "./pages/Dashboard";
 import Prospects from "./pages/Prospects";
+import Organizations from "./pages/Organizations";
+import ProspectDetail from "./pages/ProspectDetail";
 import OrganizationDetail from "./pages/OrganizationDetail";
 import Sources from "./pages/Sources";
 import CrawlHealth from "./pages/CrawlHealth";
@@ -14,6 +16,7 @@ import DataQuality from "./pages/DataQuality";
 const TITLES: Record<string, string> = {
   "/": "Overview",
   "/prospects": "Prospects",
+  "/organizations": "Organizations",
   "/sources": "Sources",
   "/crawl": "Crawl health",
   "/quality": "Data quality",
@@ -103,7 +106,11 @@ export default function App() {
 
   const title =
     TITLES[location.pathname] ??
-    (location.pathname.startsWith("/organizations") ? "Organization" : "");
+    (location.pathname.startsWith("/organizations")
+      ? "Organization"
+      : location.pathname.startsWith("/prospects")
+        ? "Prospect"
+        : "");
 
   return (
     <div className="app">
@@ -122,6 +129,10 @@ export default function App() {
           </NavLink>
           <NavLink to="/prospects">
             Prospects
+            <span className="count">{num(stats.data?.prospects_accepted ?? 0)}</span>
+          </NavLink>
+          <NavLink to="/organizations">
+            Organizations
             <span className="count">{num(stats.data?.organizations_qualified)}</span>
           </NavLink>
 
@@ -205,6 +216,8 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/prospects" element={<Prospects />} />
+            <Route path="/organizations" element={<Organizations />} />
+            <Route path="/prospects/:id" element={<ProspectDetail />} />
             <Route path="/organizations/:id" element={<OrganizationDetail />} />
             <Route path="/sources" element={<Sources />} />
             <Route path="/crawl" element={<CrawlHealth />} />

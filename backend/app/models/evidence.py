@@ -99,6 +99,12 @@ class Source(Base, TimestampMixin):
     organizations_qualified: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     domains_resolved: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     buyers_found: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    contacts_found: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    contacts_usable: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    # The metric that actually decides where crawl budget goes. A source that
+    # yields 100k companies and 250 prospects is worse than one yielding 20k
+    # companies and 7,000 prospects, and only this column can say so.
+    prospects_accepted: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     contradictions: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     corroborations: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     fetch_successes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")

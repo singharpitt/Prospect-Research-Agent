@@ -45,15 +45,16 @@ class ICPProfile:
     allowed_countries: list[str] = field(default_factory=list)
     #: Organizations without a resolvable domain cannot become prospects.
     require_domain: bool = True
-    #: Hard ceiling on company size. Above this the organization is out of ICP
-    #: regardless of how attractive it otherwise looks.
-    max_employee_count: int | None = 200
-    #: Used only when employee count is unknown. Open roles run roughly 5-15%
-    #: of headcount, so a company at the 200 ceiling rarely posts more than
-    #: ~25 at once. This is a stopgap: the proxy is genuinely weak in both
-    #: directions (a 2,500-person company with a quiet quarter can post 20),
-    #: which is why an unknown headcount also costs score below.
-    max_open_roles_proxy: int = 25
+    #: Optional hard ceiling. **None by default, and that is deliberate.**
+    #: Company size selects a *buyer strategy* — who to look for and how many —
+    #: not whether the organization is in scope at all. An earlier version
+    #: implemented size as a rejection gate and eliminated 12 of 13 real
+    #: companies before buyer discovery could run, which is the exact opposite
+    #: of what a prospect platform should do. Set this only if an operator
+    #: genuinely wants large organizations excluded outright.
+    max_employee_count: int | None = None
+    #: Only consulted when `max_employee_count` is set and headcount is unknown.
+    max_open_roles_proxy: int | None = None
     #: Name patterns that disqualify outright, e.g. recruitment agencies whose
     #: job boards would otherwise flood an ATS-driven pipeline.
     excluded_name_patterns: list[str] = field(default_factory=list)
@@ -69,8 +70,10 @@ class ICPProfile:
 
     #: Preferred size bands, expressed in open roles because that is what an
     #: ATS actually gives us. Employee count is used instead when known.
-    ideal_open_roles: tuple[int, int] = (2, 20)
-    ideal_employee_range: tuple[int, int] = (10, 200)
+    #: A preference expressed through scoring, not a boundary. Organizations
+    #: outside the band still qualify; they simply rank lower.
+    ideal_open_roles: tuple[int, int] = (2, 30)
+    ideal_employee_range: tuple[int, int] = (10, 500)
 
     #: Hiring departments that indicate the buyer functions we care about.
     target_functions: list[str] = field(default_factory=list)
@@ -115,8 +118,8 @@ DEFAULT_PROFILE = ICPProfile(
         "SG": 0.65, "ES": 0.60, "IT": 0.60,
     },
     require_domain=True,
-    max_employee_count=200,
-    max_open_roles_proxy=25,
+    # No size ceiling: every band is in scope, with a different buyer strategy.
+    max_employee_count=None,
     excluded_name_patterns=DEFAULT_EXCLUDED_NAME_PATTERNS,
     target_functions=[
         "sales", "marketing", "revenue", "growth", "business development",
@@ -214,6 +217,32 @@ class ScoringInput:
     operating_countries: list[str] = field(default_factory=list)
 
 
+def size_band(employee_count: int | None, open_roles: int | None = None) -> str:
+    """Name the company-size band an organization falls in.
+
+    The bands come from spec §25 and drive buyer *strategy*: a ten-person
+    company's founder is the whole decision unit, while a five-thousand-person
+    company needs the one functional leader who owns the relevant budget.
+    Every band is in scope.
+    """
+    size = employee_count
+    if size is None and open_roles is not None:
+        # Open roles run roughly 5-15% of headcount. Only ever used to choose a
+        # strategy, never to include or exclude an organization.
+        size = max(1, open_roles * 12)
+    if size is None:
+        return "unknown"
+    if size <= 10:
+        return "1-10"
+    if size <= 50:
+        return "11-50"
+    if size <= 200:
+        return "51-200"
+    if size <= 1000:
+        return "201-1000"
+    return "1000+"
+
+
 def _band_score(value: float, low: float, high: float) -> float:
     """1.0 inside the band, tapering outside rather than dropping to zero.
 
@@ -272,34 +301,32 @@ def score(candidate: ScoringInput, profile: ICPProfile | None = None) -> ICPResu
             return ICPResult(0.0, False, profile.key, reasons)
     reasons["gates"]["exclusion"] = "passed"
 
-    # --- Size ceiling -------------------------------------------------------
+    # --- Size ---------------------------------------------------------------
+    # Not a gate unless an operator explicitly configured a ceiling. Size
+    # decides *which* buyers to pursue (see app.core.buyer.policy_for_size),
+    # and that decision belongs downstream, not here.
+    band = size_band(candidate.employee_count, candidate.open_roles)
+    reasons["gates"]["size"] = f"in scope: {band} band"
+
     if profile.max_employee_count is not None:
-        if candidate.employee_count is not None:
-            if candidate.employee_count > profile.max_employee_count:
-                reasons["gates"]["size"] = (
-                    f"failed: {candidate.employee_count} employees exceeds the "
-                    f"{profile.max_employee_count} ceiling"
-                )
-                return ICPResult(0.0, False, profile.key, reasons)
-            reasons["gates"]["size"] = f"passed: {candidate.employee_count} employees"
-        elif (
-            candidate.open_roles is not None
-            and candidate.open_roles > profile.max_open_roles_proxy
-        ):
-            # Headcount is unknown, but a board this size cannot belong to a
-            # company under the ceiling. Recorded as inferred so the reason is
-            # honest about what was actually observed.
+        known = candidate.employee_count
+        if known is not None and known > profile.max_employee_count:
             reasons["gates"]["size"] = (
-                f"failed: {candidate.open_roles} open roles implies well over "
-                f"{profile.max_employee_count} employees (headcount not directly known)"
+                f"failed: {known} employees exceeds the operator-configured "
+                f"{profile.max_employee_count} ceiling"
             )
             return ICPResult(0.0, False, profile.key, reasons)
-        else:
+        if (
+            known is None
+            and profile.max_open_roles_proxy is not None
+            and candidate.open_roles is not None
+            and candidate.open_roles > profile.max_open_roles_proxy
+        ):
             reasons["gates"]["size"] = (
-                f"passed: {candidate.open_roles} open roles, headcount unknown"
-                if candidate.open_roles is not None
-                else "passed: size unknown"
+                f"failed: {candidate.open_roles} open roles implies well over "
+                f"{profile.max_employee_count} employees (headcount not observed)"
             )
+            return ICPResult(0.0, False, profile.key, reasons)
 
     if profile.require_domain and not candidate.has_verified_domain:
         reasons["gates"]["domain"] = "failed: no verified domain"
@@ -337,16 +364,15 @@ def score(candidate: ScoringInput, profile: ICPProfile | None = None) -> ICPResu
         size_factor = _band_score(
             candidate.employee_count, *profile.ideal_employee_range
         )
-        size_basis = f"{candidate.employee_count} employees"
+        size_basis = f"{candidate.employee_count} employees ({band})"
     elif candidate.open_roles is not None:
-        # Headcount is the ICP's hard criterion, so a record that only has a
-        # proxy for it is genuinely less certain and should not rank alongside
-        # one where the number is known. The discount is what pushes headcount
-        # enrichment up the priority queue.
-        size_factor = _band_score(candidate.open_roles, *profile.ideal_open_roles) * 0.6
-        size_basis = f"{candidate.open_roles} open roles (headcount unverified)"
+        # A proxy is genuinely less certain than an observed headcount, so it
+        # scores lower — which is what pushes headcount extraction up the work
+        # queue rather than leaving it comfortably deferred.
+        size_factor = _band_score(candidate.open_roles, *profile.ideal_open_roles) * 0.7
+        size_basis = f"{candidate.open_roles} open roles, headcount unobserved ({band})"
     else:
-        size_factor = 0.25
+        size_factor = 0.3
         size_basis = "size unknown"
     size_points = profile.weight_size * size_factor
     total += size_points

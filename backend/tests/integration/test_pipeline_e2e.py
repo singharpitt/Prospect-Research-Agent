@@ -115,6 +115,23 @@ def route(hostname: str, path: str, method: str = "GET"):
     return respx.route(method=method, headers={"Host": hostname}, path=path)
 
 
+
+def mock_conventional_paths(hostname: str = "northwind-analytics.com", *, exclude: set[str] | None = None) -> None:
+    """Answer the conventional team-page probes with 404.
+
+    Buyer discovery probes /about, /team and friends directly when a site's
+    navigation yields nothing — a real behaviour that would otherwise make
+    every test fail on an unmocked request.
+    """
+    from app.extraction.people import CONVENTIONAL_TEAM_PATHS
+
+    skip = exclude or set()
+    for candidate_path in CONVENTIONAL_TEAM_PATHS:
+        if candidate_path in skip:
+            continue
+        route(hostname, candidate_path).mock(return_value=httpx.Response(404))
+
+
 @pytest.fixture
 def internet():
     """A small, complete mock of everything the pipeline will contact."""
@@ -154,6 +171,7 @@ def internet():
                 200, text=TEAM_HTML, headers={"content-type": "text/html"}
             )
         )
+        mock_conventional_paths(exclude={"/team"})
         yield
 
 
@@ -206,7 +224,9 @@ class TestFullSlice:
         assert job_types.count("domain.verify") >= 1
         assert "org.score_icp" in job_types
         assert "buyer.discover" in job_types
+        assert "prospect.evaluate" in job_types
         assert job_types.index("org.score_icp") < job_types.index("buyer.discover")
+        assert job_types.index("buyer.discover") < job_types.index("prospect.evaluate")
 
         organization = db.execute(select(Organization)).scalars().one()
 
@@ -253,8 +273,13 @@ class TestFullSlice:
         # The engineer on the same page is not a buyer.
         assert "Dmitri Volkov" not in buyers
 
-        # Having someone to contact is what promotes a record to active.
-        assert organization.status == OrgStatus.ACTIVE
+        # ACTIVE is earned by an accepted prospect, which prospect.evaluate
+        # decides — not by buyer discovery merely storing a row.
+        from app.models.prospect import Prospect
+
+        prospects = db.execute(select(Prospect)).scalars().all()
+        assert prospects, "the pipeline must produce prospect records"
+        assert organization.status in (OrgStatus.QUALIFIED, OrgStatus.ACTIVE)
 
     def test_every_stored_fact_has_provenance(self, db, source, internet):
         enqueue(db, "source.discover", {"source_id": str(source.id)})
@@ -349,6 +374,7 @@ class TestPipelineFailureHandling:
             route("www.northwindanalytics.com", "/").mock(
                 side_effect=httpx.ConnectError("no such host")
             )
+            mock_conventional_paths()
             route("northwind-analytics.com", "/").mock(
                 return_value=httpx.Response(
                     200,
@@ -400,6 +426,7 @@ class TestPipelineFailureHandling:
             route("www.northwindanalytics.com", "/").mock(
                 side_effect=httpx.ConnectError("no such host")
             )
+            mock_conventional_paths()
             route("northwind-analytics.com", "/").mock(
                 side_effect=httpx.ConnectError("refused")
             )
@@ -451,6 +478,7 @@ class TestPipelineFailureHandling:
             route("www.northwindanalytics.com", "/").mock(
                 side_effect=httpx.ConnectError("no such host")
             )
+            mock_conventional_paths()
             route("northwind-analytics.com", "/").mock(
                 return_value=httpx.Response(
                     200, text=COMPANY_HTML, headers={"content-type": "text/html"}

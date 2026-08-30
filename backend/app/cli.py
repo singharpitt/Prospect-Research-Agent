@@ -204,6 +204,61 @@ def cmd_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_seed_domains(args: argparse.Namespace) -> int:
+    """Point the pipeline at a list of domains an operator already has.
+
+    The domains go through exactly the same stages as discovered ones — domain
+    verification, ICP, buyer discovery, contact acquisition, acceptance — so a
+    supplied lead earns its way to being a prospect on the same evidence.
+    """
+    domains: list[str] = []
+    if args.file:
+        domains += [
+            line.strip()
+            for line in open(args.file, encoding="utf-8")
+            if line.strip() and not line.startswith("#")
+        ]
+    domains += args.domains or []
+    domains = [d for d in dict.fromkeys(domains) if d]
+
+    if not domains:
+        print("no domains supplied", file=sys.stderr)
+        return 1
+
+    with session_scope() as session:
+        source = session.execute(
+            select(Source).where(Source.key == args.source_key)
+        ).scalar_one_or_none()
+
+        if source is None:
+            source = Source(
+                key=args.source_key,
+                name=f"Operator domain list ({args.source_key})",
+                kind=SourceKind.MANUAL,
+                adapter="web.domain_list",
+                # An operator asserting a domain is reliable about *which*
+                # company they mean, and says nothing about the company itself.
+                trust_score=0.75,
+                trust_rationale="operator-supplied; the site remains the authority",
+                config={"domains": domains},
+            )
+            session.add(source)
+            print(f"created source '{args.source_key}' with {len(domains)} domain(s)")
+        else:
+            existing = list(source.config.get("domains") or [])
+            merged = list(dict.fromkeys(existing + domains))
+            source.config = {**(source.config or {}), "domains": merged}
+            print(f"source '{args.source_key}' now holds {len(merged)} domain(s)")
+
+        session.flush()
+        job_id = enqueue(
+            session, "source.discover", {"source_id": str(source.id)},
+            priority=80.0, dedup_key=f"source.discover:{source.id}",
+        )
+        print("queued discovery" if job_id else "a discovery run is already queued")
+    return 0
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     from app.ops.backup import (
         create_database_backup,
@@ -277,6 +332,14 @@ def main(argv: list[str] | None = None) -> int:
 
     stats = sub.add_parser("stats", help="print a summary")
     stats.set_defaults(func=cmd_stats)
+
+    seed_domains = sub.add_parser(
+        "seed-domains", help="run the pipeline over a list of domains you already have"
+    )
+    seed_domains.add_argument("domains", nargs="*", help="domains, space separated")
+    seed_domains.add_argument("--file", help="file with one domain per line")
+    seed_domains.add_argument("--source-key", default="operator_list")
+    seed_domains.set_defaults(func=cmd_seed_domains)
 
     backup = sub.add_parser("backup", help="back up the database and evidence store")
     backup.add_argument("--database-only", action="store_true")

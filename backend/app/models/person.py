@@ -136,7 +136,15 @@ class Email(Base, TimestampMixin):
     local_part: Mapped[str] = mapped_column(Str128, nullable=False)
     domain: Mapped[str] = mapped_column(Str255, nullable=False, index=True)
 
-    # observed | pattern_inferred
+    # How the address was obtained. Kept as its own axis from `status`, which
+    # describes only whether it validates: an inferred address that passes
+    # every DNS check is still an inference, and collapsing the two is the
+    # overclaim that makes bought contact lists worthless.
+    # observed | structured | pattern_inferred | provided
+    acquisition_method: Mapped[str] = mapped_column(
+        Str32, nullable=False, default="observed", server_default="'observed'", index=True
+    )
+    # Retained for compatibility; mirrors acquisition_method.
     origin: Mapped[str] = mapped_column(Str32, nullable=False, default="observed")
     # e.g. "{first}.{last}" when inferred from a known org pattern
     pattern_used: Mapped[str | None] = mapped_column(Str64, nullable=True)

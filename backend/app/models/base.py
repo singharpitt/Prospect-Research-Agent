@@ -109,6 +109,34 @@ class BuyerTier(StrEnum):
     NON_BUYER = "non_buyer"
 
 
+class ProspectStatus(StrEnum):
+    """Lifecycle of the platform's actual output unit.
+
+    A prospect is a *person*: a qualified decision maker at a qualified
+    organization, reachable, with evidence behind every part of that claim.
+    An organization on its own is an input, not an output.
+    """
+
+    PENDING = "pending"                  # not yet evaluated
+    ACCEPTED = "accepted"                # shippable
+    MISSING_CONTACT = "missing_contact"  # right person, no way to reach them
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"  # plausible, not defensible
+    REJECTED = "rejected"                # wrong person or wrong organization
+    SUPPRESSED = "suppressed"            # do-not-contact
+
+
+class ContactAcquisition(StrEnum):
+    """*How* a contact was obtained — deliberately separate from whether it
+    validates. An inferred address that passes every DNS check is still an
+    inference, and collapsing the two is the overclaim that makes bought lists
+    worthless."""
+
+    OBSERVED = "observed"            # seen on a page, verbatim
+    STRUCTURED = "structured"        # from schema.org / microdata
+    PATTERN_INFERRED = "pattern_inferred"   # generated from a learned pattern
+    PROVIDED = "provided"            # supplied by an operator
+
+
 class EmailStatus(StrEnum):
     UNKNOWN = "unknown"
     INVALID_SYNTAX = "invalid_syntax"

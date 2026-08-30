@@ -4,7 +4,7 @@ Importing this package registers every adapter, which is what
 ``get_adapter`` resolves ``sources.adapter`` against.
 """
 
-from app.sources import ats  # noqa: F401
+from app.sources import ats, web  # noqa: F401
 from app.sources.base import (  # noqa: F401
     AttributeObservation,
     OrgCandidate,

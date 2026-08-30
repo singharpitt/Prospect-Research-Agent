@@ -140,6 +140,56 @@ class OrganizationDetail(OrganizationSummary):
     resolved_attributes: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProspectSummary(ORMModel):
+    """One row of the prospect table — a person, with their company as context."""
+
+    id: uuid.UUID
+    person_id: uuid.UUID
+    organization_id: uuid.UUID
+    full_name: str
+    title: str | None = None
+    buyer_tier: str
+    function: str | None = None
+    company_name: str
+    domain: str | None = None
+    country_code: str | None = None
+    size_band: str | None = None
+    email_address: str | None = None
+    email_status: str | None = None
+    #: How the address was obtained — kept separate from whether it validates.
+    email_acquisition: str | None = None
+    phone: str | None = None
+    icp_score: float | None = None
+    status: str
+    confidence: float
+    buyer_relevance: float
+    evidence_count: int = 0
+    origin_source_key: str | None = None
+    first_accepted_at: datetime | None = None
+    last_evaluated_at: datetime | None = None
+    last_verified_at: datetime | None = None
+    refresh_due_at: datetime | None = None
+
+
+class ProspectDetail(ProspectSummary):
+    """Everything needed to follow the chain from person to evidence."""
+
+    acceptance_reasons: dict[str, Any] | None = None
+    organization_confidence: float = 0.0
+    identity_confidence: float = 0.0
+    role_confidence: float = 0.0
+    contact_confidence: float = 0.0
+    linkedin_url: str | None = None
+    company_address: str | None = None
+    company_email: str | None = None
+    industry: str | None = None
+    employee_count: int | None = None
+    emails: list[dict[str, Any]] = Field(default_factory=list)
+    domains: list[dict[str, Any]] = Field(default_factory=list)
+    person_evidence: list[dict[str, Any]] = Field(default_factory=list)
+    organization_evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class Paginated(BaseModel):
     total: int
     limit: int
@@ -148,6 +198,13 @@ class Paginated(BaseModel):
 
 class OrganizationListResponse(Paginated):
     items: list[OrganizationSummary]
+
+
+class ProspectListResponse(Paginated):
+    items: list[ProspectSummary]
+    #: The real business funnel, returned alongside the page so the UI can show
+    #: where prospects are being lost without a second request.
+    funnel: dict[str, int] = Field(default_factory=dict)
 
 
 class EvidenceListResponse(Paginated):
@@ -214,6 +271,14 @@ class MergeReviewOut(ORMModel):
 
 
 class DashboardStats(BaseModel):
+    # The funnel's real end. Listed first because it is the product; the
+    # organization counts below are inputs to it.
+    prospects_total: int = 0
+    prospects_accepted: int = 0
+    prospects_missing_contact: int = 0
+    prospects_insufficient_evidence: int = 0
+    prospects_rejected: int = 0
+
     organizations_total: int
     organizations_qualified: int
     organizations_active: int

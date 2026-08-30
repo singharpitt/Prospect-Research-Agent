@@ -121,6 +121,37 @@ def infer_emails(session: Session, job: Job) -> dict[str, Any]:
             ):
                 generated += 1
 
+    # Validate every stored address for this organization, not only the ones
+    # on its primary domain. An address observed beside a person can sit on a
+    # sibling domain — jason@basecamp.com for 37signals.com — and would
+    # otherwise ship as `unknown` forever, understating a contact we actually
+    # saw published.
+    revalidated = _validate_existing(session, organization)
+
+    # Contact discovery changed, so every prospect at this organization needs
+    # re-judging.
+    from app.jobq import enqueue
+
+    enqueue(
+        session,
+        "prospect.evaluate",
+        {"organization_id": str(organization.id)},
+        priority=organization.priority_score,
+        dedup_key=f"prospect.evaluate:after-email:{organization.id}",
+    )
+
+    if source is not None:
+        source.contacts_found = (source.contacts_found or 0) + stored + generated
+        source.contacts_usable = (source.contacts_usable or 0) + sum(
+            1 for e in session.execute(
+                select(Email).where(
+                    Email.organization_id == organization.id,
+                    Email.person_id.isnot(None),
+                )
+            ).scalars().all()
+            if e.status in (EmailStatus.DELIVERABLE, EmailStatus.ACCEPT_ALL)
+        )
+
     log.info(
         "emails.inferred",
         organization=organization.canonical_name, domain=domain,
@@ -135,7 +166,57 @@ def infer_emails(session: Session, job: Job) -> dict[str, Any]:
         "pattern": pattern,
         "pattern_confidence": pattern_confidence,
         "has_mx": profile.has_mx,
+        "revalidated": revalidated,
     }
+
+
+def _validate_existing(session: Session, organization: Organization) -> int:
+    """Run DNS/MX over stored addresses that have never been checked.
+
+    Addresses captured beside a person are stored immediately, without DNS, so
+    discovery is not blocked on a lookup. This is where that debt is paid — and
+    it uses a per-domain profile so a company's buyers cost one lookup between
+    them, not one each.
+    """
+    rows = session.execute(
+        select(Email).where(
+            Email.organization_id == organization.id,
+            Email.status == EmailStatus.UNKNOWN,
+        )
+    ).scalars().all()
+
+    checked = 0
+    profiles: dict[str, DomainEmailProfile] = {}
+
+    for email in rows:
+        profile = profiles.get(email.domain)
+        if profile is None:
+            profile = _domain_profile(session, email.domain)
+            profiles[email.domain] = profile
+
+        assessment = assess(
+            email.address,
+            mx_hosts=(profile.mx_hosts or "").split(",") if profile.mx_hosts else [],
+            has_mx=profile.has_mx,
+            is_catch_all=profile.is_catch_all,
+        )
+        email.status = assessment.status
+        email.has_mx = assessment.has_mx
+        email.mx_host = (assessment.mx_hosts or [None])[0]
+        email.domain_resolves = assessment.domain_resolves
+        email.last_validated_at = datetime.now(timezone.utc)
+        # Never lower confidence in something we actually observed; validation
+        # can only strengthen or leave it.
+        email.confidence = max(email.confidence, assessment.confidence)
+        checked += 1
+
+    if checked:
+        log.info(
+            "emails.revalidated",
+            organization=organization.canonical_name, count=checked,
+            domains=sorted(profiles),
+        )
+    return checked
 
 
 def _is_suppressed(session: Session, value: str) -> bool:
@@ -308,6 +389,7 @@ def _persist_email(
         # observation upgrades the record rather than being discarded.
         if origin == "observed" and existing.origin != "observed":
             existing.origin = "observed"
+            existing.acquisition_method = "observed"
             existing.pattern_used = None
             existing.confidence = max(existing.confidence, assessment.confidence)
         if person is not None and existing.person_id is None:
@@ -322,6 +404,7 @@ def _persist_email(
             local_part=assessment.local_part[:128],
             domain=assessment.domain[:255],
             origin=origin,
+            acquisition_method=origin,
             pattern_used=pattern,
             status=assessment.status,
             syntax_valid=assessment.syntax_valid,

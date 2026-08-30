@@ -93,6 +93,23 @@ def route(hostname: str, path: str, method: str = "GET"):
     return respx.route(method=method, headers={"Host": hostname}, path=path)
 
 
+
+def mock_conventional_paths(hostname: str = "northwind-analytics.com", *, exclude: set[str] | None = None) -> None:
+    """Answer the conventional team-page probes with 404.
+
+    Buyer discovery probes /about, /team and friends directly when a site's
+    navigation yields nothing — a real behaviour that would otherwise make
+    every test fail on an unmocked request.
+    """
+    from app.extraction.people import CONVENTIONAL_TEAM_PATHS
+
+    skip = exclude or set()
+    for candidate_path in CONVENTIONAL_TEAM_PATHS:
+        if candidate_path in skip:
+            continue
+        route(hostname, candidate_path).mock(return_value=httpx.Response(404))
+
+
 @pytest.fixture
 def website():
     with patch("socket.getaddrinfo", _dns), respx.mock:
@@ -114,6 +131,7 @@ def website():
                 200, text=HOMEPAGE, headers={"content-type": "text/html"}
             )
         )
+        mock_conventional_paths(exclude={"/about", "/team"})
         yield
 
 
@@ -185,12 +203,33 @@ class TestBuyerDiscovery:
         assert "Dmitri Volkov" not in names
         assert "Elena Rossi" not in names
 
-    def test_the_organization_becomes_active(self, db, org, website):
-        """Active means qualified *and* actionable — there is someone to contact."""
+    def test_discovery_alone_does_not_make_an_organization_active(self, db, org, website):
+        """Storing a buyer is not the same as having someone an operator can
+        act on. An earlier version promoted here and marked ICP-rejected
+        organizations active, leaving the record contradicting its own scoring.
+        Only an accepted prospect earns ACTIVE, and prospect.evaluate owns it."""
         run_job(db, "buyer.discover", {"organization_id": str(org.id)})
         db.refresh(org)
-        assert org.status == OrgStatus.ACTIVE
+        assert org.status == OrgStatus.QUALIFIED
         assert org.last_enriched_at is not None
+
+    def test_an_accepted_prospect_makes_the_organization_active(self, db, org, website):
+        run_job(db, "buyer.discover", {"organization_id": str(org.id)})
+        with patch(
+            "app.workers.handlers.emails.lookup_mx", return_value=(True, ["mx.example.com"])
+        ):
+            run_job(db, "email.infer", {"organization_id": str(org.id)})
+        run_job(db, "prospect.evaluate", {"organization_id": str(org.id)})
+
+        db.refresh(org)
+        from app.models.prospect import Prospect
+        from app.models.base import ProspectStatus
+
+        accepted = db.execute(
+            select(Prospect).where(Prospect.status == ProspectStatus.ACCEPTED)
+        ).scalars().all()
+        assert accepted, "the pipeline must produce at least one accepted prospect"
+        assert org.status == OrgStatus.ACTIVE
 
     def test_the_attempt_itself_is_recorded(self, db, org, website):
         """"No buyers found" must be distinguishable from "never looked"."""

@@ -375,3 +375,102 @@ per organization rather than a second pass over the whole database.
 and the export records which of the two it is in a `phone_source` column —
 reaching a switchboard is useful, and pretending it is a direct line is not.
 
+---
+
+## D-018 — The prospect is the product; the organization is context
+**Date:** 2026-08-30 · **Status:** accepted (corrective)
+
+**What went wrong.** The pipeline was built as `source → organization → done`,
+with buyer discovery added afterwards as *enrichment*. Every layer inherited
+that shape: no prospect entity, no prospect endpoint, a "Prospects" UI page
+listing companies, source metrics counting organizations, and an export that
+assembled a prospect at serialisation time from a join that usually produced
+nothing. A live run over 13 real companies produced 14 buyers and **zero** with
+contact data — the platform's output unit did not exist in the database.
+
+**Decision.** A first-class `Prospect`: a person, their role, their
+organization, a contact path, and the evidence behind each. Buyer discovery and
+contact acquisition are core acquisition stages, not enrichment. Everything
+downstream — API, UI, export, source metrics — is person-first.
+
+**Consequences.** Success is measured in accepted prospects, not organizations
+discovered. `ACTIVE` on an organization now means "has produced someone an
+operator can act on", and only `prospect.evaluate` may grant it.
+
+---
+
+## D-019 — Company size selects a buyer strategy; it is not a gate
+**Date:** 2026-08-30 · **Status:** accepted (corrective, supersedes D-011)
+
+**What went wrong.** Spec §25 defines a *buyer-collection policy* per size band
+— how many buyers to collect and of which tiers. That was implemented as an
+**ICP rejection gate** at 200 employees, with an open-roles proxy rejecting
+companies whose headcount was unknown. It eliminated 12 of 13 real companies
+before buyer discovery could run. Worse, buyer discovery then ran anyway on a
+manual re-queue and marked rejected organizations `active`, leaving the
+database contradicting its own scoring.
+
+**Decision.** `max_employee_count` defaults to `None`. Size names a band, the
+band selects a buyer strategy, and every band — including 201–1000 and 1000+ —
+is in scope with narrower, ICP-relevant targets. Size still influences
+*ranking*. An explicit ceiling remains available for operators who want one,
+and its open-roles proxy is opt-in rather than automatic, because guessing a
+company over the limit from its job-board size is what caused the original
+damage.
+
+**Measured effect.** Re-scoring the same 13 companies: 12 rejections became 10
+qualified.
+
+---
+
+## D-020 — Acquisition and validation are separate axes
+**Date:** 2026-08-30 · **Status:** accepted
+
+**Context.** An address may be *observed* on a page or *inferred* from a
+learned pattern, and independently may or may not survive DNS checks. The first
+implementation carried only `origin`, and status mixed the two ideas.
+
+**Decision.** `acquisition_method` (observed / structured / pattern_inferred /
+provided) is stored and surfaced separately from `status` (deliverability).
+Acceptance weights the two independently: an inferred address that passes every
+check is capped well below an observed one, and an inferred address on a
+catch-all domain is too weak to ship at all — neither the address nor the
+acceptance was ever observed.
+
+**Reasoning.** Presenting an inference as an observation is the specific
+overclaim that makes bought contact lists worthless. The UI marks it on the row,
+not behind a click.
+
+---
+
+## D-021 — Buyer relevance, not seniority alone
+**Date:** 2026-08-30 · **Status:** accepted
+
+**Decision.** Buyers are ranked by tier × function fit against the ICP's target
+functions, with the mismatch penalty scaled to what the role actually owns: a
+founder runs the company (small penalty), a C-level executive runs one function
+(moderate), a functional head runs one function (large).
+
+**Reasoning.** Ranking on seniority alone puts a Chief Legal Officer above the
+Head of Marketing for a marketing tool. Treating Tier 1 and Tier 2 identically
+— which the first version did — ranked the entire C-suite above every
+functional owner regardless of fit.
+
+---
+
+## D-022 — Operator domain lists are a first-class source
+**Date:** 2026-08-30 · **Status:** accepted
+
+**Context.** Signal-driven discovery finds companies the platform did not know
+about. Operators frequently already have a target list.
+
+**Decision.** A `web.domain_list` adapter runs supplied domains through the
+identical pipeline. A supplied domain is a *lead*, not a fact: the domain still
+verifies, the organization still passes ICP, buyers are still found and
+evidenced, and the operator-supplied name is recorded at inference-level
+confidence so anything read from the site outranks it.
+
+**Reasoning.** It costs one thin adapter, and it is the shortest path to
+measuring prospect yield on companies that actually publish contactable
+buyers — which is the metric that matters (§10).
+

@@ -33,58 +33,99 @@ def candidate(**kwargs) -> ScoringInput:
     return ScoringInput(**base)
 
 
-class TestSizeCeiling:
-    """The ICP targets companies of at most 200 employees."""
+class TestSizeIsAStrategyNotAGate:
+    """Company size decides *which* buyers to pursue, not whether the
+    organization is in scope.
 
-    def test_a_company_within_the_ceiling_passes(self):
-        result = score(candidate(employee_count=180))
+    An earlier version implemented spec §25's buyer-collection policy as an ICP
+    rejection gate at 200 employees and eliminated 12 of 13 real companies
+    before buyer discovery could run — the exact opposite of what a prospect
+    platform should do.
+    """
+
+    @pytest.mark.parametrize(
+        "employees,expected_band",
+        [(5, "1-10"), (30, "11-50"), (150, "51-200"), (600, "201-1000"), (9000, "1000+")],
+    )
+    def test_every_size_band_is_in_scope(self, employees, expected_band):
+        result = score(candidate(employee_count=employees))
+        assert result.passed, f"{employees} employees must not be rejected on size"
+        assert expected_band in result.reasons["gates"]["size"]
+
+    def test_a_very_large_company_still_qualifies(self):
+        """201-1000 and 1000+ are in scope with a narrower buyer strategy."""
+        result = score(candidate(employee_count=None, open_roles=575))
         assert result.passed
-        assert "180 employees" in result.reasons["gates"]["size"]
+        assert "in scope" in result.reasons["gates"]["size"]
 
-    def test_a_company_over_the_ceiling_is_rejected_outright(self):
-        result = score(candidate(employee_count=201))
-        assert result.passed is False
-        assert result.score == 0.0
-        assert "exceeds the 200 ceiling" in result.reasons["gates"]["size"]
+    def test_size_influences_ranking_without_excluding(self):
+        ideal = score(candidate(employee_count=60))
+        huge = score(candidate(employee_count=9000))
+        assert ideal.score > huge.score, "size should rank, not gate"
+        assert huge.passed
 
-    def test_the_ceiling_beats_every_other_attraction(self):
-        """A perfect fit on every other axis must not buy its way past the gate."""
-        result = score(
-            candidate(
-                employee_count=5000,
-                country_code="GB",
-                hiring_signal_strength=1.0,
-                hiring_signal_age_days=0,
-                known_attributes=20,
-            )
-        )
-        assert result.passed is False
-
-    def test_open_roles_stand_in_when_headcount_is_unknown(self):
-        result = score(candidate(employee_count=None, open_roles=400))
-        assert result.passed is False
-        assert "open roles implies well over 200" in result.reasons["gates"]["size"]
-
-    def test_a_modest_board_passes_when_headcount_is_unknown(self):
-        result = score(candidate(employee_count=None, open_roles=8))
-        assert result.passed
-        assert "headcount unknown" in result.reasons["gates"]["size"]
-
-    def test_a_known_headcount_overrides_the_proxy(self):
-        """A small company hiring hard must not be rejected by the proxy."""
-        result = score(candidate(employee_count=150, open_roles=400))
-        assert result.passed, "an explicit headcount is better evidence than the proxy"
-
-    def test_unverified_headcount_scores_below_a_verified_one(self):
-        """The proxy is weak in both directions, so it should not rank equally."""
-        known = score(candidate(employee_count=60, open_roles=8))
-        proxied = score(candidate(employee_count=None, open_roles=8))
+    def test_an_observed_headcount_outranks_a_proxy(self):
+        """A proxy is genuinely less certain, which is what pushes headcount
+        extraction up the work queue."""
+        known = score(candidate(employee_count=60, open_roles=6))
+        proxied = score(candidate(employee_count=None, open_roles=6))
         assert known.score > proxied.score
 
-    def test_size_unknown_entirely_still_passes_but_scores_low(self):
-        result = score(candidate(employee_count=None, open_roles=None))
-        assert result.passed
-        assert result.reasons["weights"]["size"]["factor"] < 0.5
+    def test_size_bands_follow_the_spec(self):
+        from app.core.icp import size_band
+
+        assert size_band(1) == "1-10"
+        assert size_band(10) == "1-10"
+        assert size_band(11) == "11-50"
+        assert size_band(200) == "51-200"
+        assert size_band(201) == "201-1000"
+        assert size_band(1001) == "1000+"
+        assert size_band(None) == "unknown"
+
+    def test_a_band_can_be_estimated_from_open_roles(self):
+        from app.core.icp import size_band
+
+        assert size_band(None, open_roles=1) == "11-50"
+        assert size_band(None, open_roles=500) == "1000+"
+
+
+class TestOptionalOperatorCeiling:
+    """A ceiling remains available for operators who genuinely want one — it is
+    simply not the default, and it is not how size normally works."""
+
+    def test_a_configured_ceiling_rejects_above_it(self):
+        profile = ICPProfile(
+            key="capped", name="capped", max_employee_count=200,
+            allowed_countries=[], excluded_name_patterns=[],
+        )
+        result = score(candidate(employee_count=500), profile)
+        assert result.passed is False
+        assert "operator-configured" in result.reasons["gates"]["size"]
+
+    def test_a_configured_ceiling_admits_below_it(self):
+        profile = ICPProfile(
+            key="capped", name="capped", max_employee_count=200,
+            allowed_countries=[], excluded_name_patterns=[],
+        )
+        assert score(candidate(employee_count=150), profile).passed
+
+    def test_a_ceiling_without_a_proxy_never_rejects_on_unknown_headcount(self):
+        """Guessing a company over the limit from its job-board size is how
+        real companies were eliminated; it must be opt-in."""
+        profile = ICPProfile(
+            key="capped", name="capped", max_employee_count=200,
+            allowed_countries=[], excluded_name_patterns=[],
+        )
+        assert score(candidate(employee_count=None, open_roles=900), profile).passed
+
+    def test_an_explicit_proxy_can_be_configured(self):
+        profile = ICPProfile(
+            key="capped", name="capped", max_employee_count=200,
+            max_open_roles_proxy=25, allowed_countries=[], excluded_name_patterns=[],
+        )
+        result = score(candidate(employee_count=None, open_roles=900), profile)
+        assert result.passed is False
+        assert "headcount not observed" in result.reasons["gates"]["size"]
 
 
 class TestDomainGate:
@@ -210,7 +251,9 @@ class TestScoring:
 class TestProfiles:
     def test_the_default_profile_encodes_the_locked_scope(self):
         profile = get_profile()
-        assert profile.max_employee_count == 200
+        # No size ceiling by default: every band is in scope with a different
+        # buyer strategy.
+        assert profile.max_employee_count is None
         for country in ("US", "GB", "FR", "AU", "CH"):
             assert country in profile.allowed_countries
 

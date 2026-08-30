@@ -7,10 +7,12 @@ what Alembic autogenerate reads.
 from app.models.base import (  # noqa: F401
     Base,
     BuyerTier,
+    ContactAcquisition,
     DomainStatus,
     EmailStatus,
     JobStatus,
     OrgStatus,
+    ProspectStatus,
     SourceKind,
     VerificationState,
 )
@@ -37,6 +39,7 @@ from app.models.organization import (  # noqa: F401
     OrganizationName,
     OrganizationRelationship,
 )
+from app.models.prospect import Prospect  # noqa: F401
 from app.models.person import (  # noqa: F401
     DomainEmailProfile,
     Email,
@@ -53,4 +56,5 @@ __all__ = [
     "Person", "Email", "DomainEmailProfile", "SuppressionEntry",
     "Source", "SourceTrustHistory", "RawDocument", "Evidence", "Signal", "Technology",
     "Job", "HostHealth", "MergeDecision", "SystemMetric", "BackupRecord",
+    "Prospect", "ProspectStatus", "ContactAcquisition",
 ]

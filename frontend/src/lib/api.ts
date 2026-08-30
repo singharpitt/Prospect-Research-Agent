@@ -185,6 +185,103 @@ export interface EvidenceOut {
   has_raw_document: boolean;
 }
 
+export type ProspectStatus =
+  | "pending" | "accepted" | "missing_contact"
+  | "insufficient_evidence" | "rejected" | "suppressed";
+
+export interface ProspectSummary {
+  id: string;
+  person_id: string;
+  organization_id: string;
+  full_name: string;
+  title: string | null;
+  buyer_tier: string;
+  function: string | null;
+  company_name: string;
+  domain: string | null;
+  country_code: string | null;
+  size_band: string | null;
+  email_address: string | null;
+  email_status: string | null;
+  /** How the address was obtained — separate from whether it validates. */
+  email_acquisition: string | null;
+  phone: string | null;
+  icp_score: number | null;
+  status: ProspectStatus;
+  confidence: number;
+  buyer_relevance: number;
+  evidence_count: number;
+  origin_source_key: string | null;
+  first_accepted_at: string | null;
+  last_evaluated_at: string | null;
+  last_verified_at: string | null;
+  refresh_due_at: string | null;
+}
+
+export interface AcceptanceCriterion {
+  passed: boolean;
+  detail: string;
+  blocking: boolean;
+}
+
+export interface AcceptanceReasons {
+  status: string;
+  criteria: Record<string, AcceptanceCriterion>;
+  confidence: Record<string, number>;
+  buyer_relevance: number;
+  blocking_failures: string[];
+}
+
+export interface ProspectEvidence {
+  id: string;
+  attribute: string;
+  value: string | null;
+  value_json: Record<string, unknown> | null;
+  source: string | null;
+  source_trust: number | null;
+  source_url: string | null;
+  collector: string;
+  collector_version: string;
+  extraction_locator: string | null;
+  context_snippet: string | null;
+  confidence: number;
+  verification_state: string;
+  observed_at: string;
+  observation_count: number;
+}
+
+export interface ProspectDetail extends ProspectSummary {
+  acceptance_reasons: AcceptanceReasons | null;
+  organization_confidence: number;
+  identity_confidence: number;
+  role_confidence: number;
+  contact_confidence: number;
+  linkedin_url: string | null;
+  company_address: string | null;
+  company_email: string | null;
+  industry: string | null;
+  employee_count: number | null;
+  emails: {
+    address: string; status: string; acquisition: string;
+    pattern_used: string | null; confidence: number;
+    has_mx: boolean | null; last_validated_at: string | null;
+  }[];
+  domains: {
+    hostname: string; status: string; is_primary: boolean;
+    confidence: number; title: string | null;
+  }[];
+  person_evidence: ProspectEvidence[];
+  organization_evidence: ProspectEvidence[];
+}
+
+export interface ProspectListResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  items: ProspectSummary[];
+  funnel: Record<string, number>;
+}
+
 export interface Paginated<T> {
   total: number;
   limit: number;
@@ -204,6 +301,11 @@ export interface QueueStat {
 }
 
 export interface DashboardStats {
+  prospects_total: number;
+  prospects_accepted: number;
+  prospects_missing_contact: number;
+  prospects_insufficient_evidence: number;
+  prospects_rejected: number;
   organizations_total: number;
   organizations_qualified: number;
   organizations_active: number;

@@ -88,6 +88,16 @@ TEAM_LINK_TEXT = re.compile(
 )
 
 
+def tidy_person_name(text: str | None) -> str:
+    """Trim the punctuation a name picks up from its surroundings.
+
+    "Jason Fried, " comes from a list item that continued into an email link.
+    The validator already ignored the trailing comma; the extracted value has
+    to as well, or it is stored — and later matched — with the punctuation on.
+    """
+    return (text or "").strip().strip(",;:.–—|·").strip()
+
+
 def looks_like_person_name(text: str | None) -> bool:
     """Conservative check that a string is a personal name.
 
@@ -243,7 +253,7 @@ def _from_json_ld(tree: HTMLParser, source_url: str | None) -> list[BuyerCandida
             if str(entity.get("@type", "")).lower() != "person":
                 continue
 
-            name = _clean(str(entity.get("name") or ""))
+            name = tidy_person_name(_clean(str(entity.get("name") or "")))
             title = _clean(str(entity.get("jobTitle") or ""))
             if not name or not title or not looks_like_person_name(name):
                 continue
@@ -264,6 +274,16 @@ def _from_json_ld(tree: HTMLParser, source_url: str | None) -> list[BuyerCandida
                     locator='script[type="application/ld+json"] $.jobTitle',
                     context=f"{name} — {title}",
                     linkedin_url=_linkedin_from(entity),
+                    extras={
+                        # Structured markup routinely carries the address next
+                        # to the person. Taking it here attributes it to the
+                        # right individual, which pattern inference can only
+                        # guess at.
+                        "email": _clean(str(entity.get("email") or "")).lower() or None,
+                        "telephone": _clean(str(entity.get("telephone") or "")) or None,
+                        "profile_url": _clean(str(entity.get("url") or "")) or None,
+                        "acquisition": "structured",
+                    },
                 )
             )
 
@@ -298,8 +318,14 @@ def _linkedin_from(entity: dict) -> str | None:
 
 # --- Strategy 2: DOM proximity -------------------------------------------
 
-# Elements that plausibly hold a person's name near a title.
-_NAME_TAGS = ("h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "span", "p", "div", "a")
+# Elements that plausibly hold a person's name near a title. The definition
+# list is here because it is the conventional "signature" layout —
+# <dt>Jason Fried</dt><dd>Co-founder &amp; CEO</dd> — and omitting dt/dd meant
+# that whole shape yielded nothing. Observed live on basecamp.com/about.
+_NAME_TAGS = (
+    "h1", "h2", "h3", "h4", "h5", "h6", "strong", "b", "span", "p", "div", "a",
+    "dt", "dd", "li", "td", "th", "figcaption", "cite", "em", "small", "address",
+)
 
 
 def _from_dom(
@@ -385,6 +411,7 @@ def _from_dom(
                 locator=f"{node.tag} (DOM proximity)",
                 context=f"{name} — {text}",
                 linkedin_url=_linkedin_near(node),
+                extras=_contact_near(node, name),
             )
         )
 
@@ -436,7 +463,7 @@ def _split_name_and_title(text: str) -> tuple[str, str] | None:
         if not head or not tail or len(tail) > MAX_TITLE_TEXT:
             continue
         if looks_like_person_name(head):
-            return head, tail
+            return tidy_person_name(head), tail
     return None
 
 
@@ -457,14 +484,20 @@ def _find_name_near(node: Node) -> str | None:
     Order matters: the name is nearly always *before* the title in reading
     order, and inside the same card.
     """
-    # 1. Preceding siblings, nearest first.
+    # 1. Preceding siblings, nearest first. Both the shallow and the deep
+    #    reading are tried: a name sitting beside its own email address —
+    #    "<dt>Jason Fried, <a>jason@…</a></dt>" — fails the deep reading
+    #    because of the "@", but the element's own text is exactly the name.
     sibling = node.prev
     hops = 0
     while sibling is not None and hops < 4:
         if sibling.tag != "-text":
-            text = _clean(sibling.text(deep=True, separator=" "))
-            if looks_like_person_name(text):
-                return text
+            for text in (
+                _clean(sibling.text(deep=False)),
+                _clean(sibling.text(deep=True, separator=" ")),
+            ):
+                if looks_like_person_name(text):
+                    return tidy_person_name(text)
             hops += 1
         sibling = sibling.prev
 
@@ -478,7 +511,7 @@ def _find_name_near(node: Node) -> str | None:
                 continue
             text = _clean(child.text(deep=False))
             if looks_like_person_name(text):
-                return text
+                return tidy_person_name(text)
 
     # 3. The grandparent card's heading, for layouts that wrap each field.
     grandparent = parent.parent if parent is not None else None
@@ -488,7 +521,7 @@ def _find_name_near(node: Node) -> str | None:
                 continue
             text = _clean(child.text(deep=False))
             if looks_like_person_name(text):
-                return text
+                return tidy_person_name(text)
 
     # 4. Following sibling, for the minority of layouts that put the title first.
     following = node.next
@@ -497,11 +530,40 @@ def _find_name_near(node: Node) -> str | None:
         if following.tag != "-text":
             text = _clean(following.text(deep=True, separator=" "))
             if looks_like_person_name(text):
-                return text
+                return tidy_person_name(text)
             hops += 1
         following = following.next
 
     return None
+
+
+def _contact_near(node: Node, name: str) -> dict:
+    """Pick up a mailto: link or a personal page inside the same team card.
+
+    An address found beside a person is attributed to *that* person, which is
+    strictly better evidence than generating one from a domain pattern. The
+    personal page is recorded so a later pass can fetch it — team cards very
+    often link to a bio page carrying the direct address.
+    """
+    extras: dict = {"acquisition": "observed"}
+    parent = node.parent
+    container = parent.parent if parent is not None else parent
+    if container is None:
+        return extras
+
+    surname = (name.split()[-1] if name else "").lower()
+    for anchor in container.css("a[href]"):
+        href = (anchor.attributes.get("href") or "").strip()
+        if href.lower().startswith("mailto:"):
+            address = href[7:].split("?")[0].strip().lower()
+            if address and "@" in address:
+                extras["email"] = address
+        elif surname and len(surname) >= 4 and surname in href.lower():
+            # A link whose path carries the person's surname is very likely
+            # their own page rather than a nav item.
+            extras.setdefault("profile_url", href)
+
+    return extras
 
 
 def _linkedin_near(node: Node) -> str | None:
@@ -533,7 +595,7 @@ def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCan
     text = _clean(body.text(deep=True, separator=" "))[:200_000]
 
     for match in _INLINE_RE.finditer(text):
-        name = _clean(match.group("name"))
+        name = tidy_person_name(_clean(match.group("name")))
         title = _clean(match.group("title"))
         if not looks_like_person_name(name):
             continue
@@ -614,3 +676,32 @@ def find_team_page_urls(html: str, base_url: str, *, limit: int = 4) -> list[str
             scored[url] = max(scored.get(url, 0.0), score)
 
     return [url for url, _ in sorted(scored.items(), key=lambda kv: -kv[1])][:limit]
+
+
+# Paths worth trying even when nothing links to them. Team-page discovery
+# otherwise depends entirely on a site's navigation wording, which varies far
+# more than its URLs do — observed live: 37signals publishes its founders at
+# /about, and the homepage link was not matched at all. Probing a handful of
+# conventional paths is the same trick that worked for derived domains: a few
+# cheap requests beat leaving a company buyer-less.
+CONVENTIONAL_TEAM_PATHS = (
+    "/about", "/about-us", "/team", "/our-team", "/people",
+    "/leadership", "/company", "/who-we-are",
+)
+
+
+def conventional_team_urls(base_url: str, *, exclude: set[str] | None = None) -> list[str]:
+    """Conventional team-page URLs for a site, minus any already known."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(base_url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return []
+
+    excluded = {u.rstrip("/") for u in (exclude or set())}
+    urls: list[str] = []
+    for path in CONVENTIONAL_TEAM_PATHS:
+        url = urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+        if url.rstrip("/") not in excluded:
+            urls.append(url)
+    return urls
