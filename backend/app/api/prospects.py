@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import Page, pagination, require_token
 from app.api.schemas import (
+    ContactQueueItem,
+    ContactQueueResponse,
     ProspectDetail,
     ProspectListResponse,
     ProspectSummary,
@@ -252,3 +254,68 @@ def get_prospect(prospect_id: uuid.UUID, db: Session = Depends(get_db)) -> Prosp
         person_evidence=serialise(person_evidence),
         organization_evidence=serialise(organization_evidence),
     )
+
+@router.get("/contact-queue", response_model=ContactQueueResponse)
+def contact_queue(
+    gap: str | None = Query(None, description="filter to one gap"),
+    limit: int = Query(200, ge=1, le=1000),
+    session: Session = Depends(get_db),
+    _: None = Depends(require_token),
+) -> ContactQueueResponse:
+    """Buyers with no usable contact, each with the reason and the next move.
+
+    This is the product's actual work queue. A buyer without a contact is not
+    a failure to be hidden — it is a specific, closeable task, and the whole
+    point of diagnosing rather than counting is that the operator can see which
+    ones are closeable and which are finished.
+    """
+    from app.core.contact_diagnostics import GAP_REMEDY, diagnose_all, gap_distribution
+
+    diagnoses = diagnose_all(session)
+    distribution = gap_distribution(diagnoses)
+    if gap:
+        diagnoses = [d for d in diagnoses if d.gap.value == gap]
+
+    # Strategy history lives in the evidence row the acquisition job writes, so
+    # the queue shows what was actually attempted rather than what we assume.
+    searches = {
+        str(row.subject_id): (row.value_json or {})
+        for row in session.execute(
+            select(Evidence).where(
+                Evidence.subject_type == "person",
+                Evidence.attribute == "person.contact_search",
+            )
+        ).scalars()
+    }
+    counts = dict(
+        session.execute(
+            select(Evidence.subject_id, func.count(Evidence.id))
+            .where(Evidence.subject_type == "person")
+            .group_by(Evidence.subject_id)
+        ).all()
+    )
+
+    items: list[ContactQueueItem] = []
+    for diagnosis in diagnoses[:limit]:
+        search = searches.get(str(diagnosis.person_id), {})
+        items.append(
+            ContactQueueItem(
+                person_id=str(diagnosis.person_id),
+                full_name=diagnosis.full_name,
+                title=diagnosis.title,
+                buyer_tier=diagnosis.buyer_tier,
+                organization=diagnosis.organization,
+                domain=diagnosis.domain,
+                gap=diagnosis.gap.value,
+                detail=diagnosis.detail,
+                next_action=GAP_REMEDY.get(diagnosis.gap, ""),
+                strategies_attempted=list(search.get("strategies_run") or []),
+                requests_spent=int(search.get("requests_spent") or 0),
+                evidence_count=int(counts.get(diagnosis.person_id, 0)),
+                confidence=round(float(diagnosis.pattern_confidence or 0.0), 2),
+                pages_stored=diagnosis.pages_stored,
+                profile_url=diagnosis.profile_url,
+                linkedin_url=diagnosis.linkedin_url,
+            )
+        )
+    return ContactQueueResponse(items=items, total=len(diagnoses), gaps=distribution)

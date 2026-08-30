@@ -66,7 +66,15 @@ docker compose run --rm api python -m app.cli backup --verify   # backup + resto
 docker compose run --rm api python -m pytest -q             # 903 tests
 ```
 
-**To see the data:** UI → *Prospects*, one row per person. Click any row for the
+**To see the data:** UI → *Prospects*, one row per person. The table
+distinguishes a **person email** from a **company mailbox**, and an
+**observed** address from an **inferred** one, on the row itself — a shared
+mailbox is not a way to reach a person and must not read like one.
+
+UI → *Contact queue* is the work list: every buyer we have identified and
+cannot reach, with the gap, the strategies already attempted, the requests
+spent, and what would change it. Gaps that no further crawling can close are
+styled as finished rather than pending. Click any row for the
 full chain — person → role → organization → contact → evidence → confidence →
 source — plus the four acceptance criteria and the four confidence axes scored
 independently. Export with the CSV button or `GET /api/export/prospects.csv`
@@ -82,22 +90,28 @@ this machine.
 Measured live from the database.
 
 ```
- 23  organizations discovered
- 36  domains verified
- 17  organizations qualified          (4 rejected · 2 still active)
- 32  buyers identified                (T1 12 · T2 15 · T3 5)
-  7  email addresses                  (5 deliverable · 2 role accounts)
+ 43  organizations discovered      (23 baseline + 20 imprint pilot)
+ 56  domains verified
+ 36  organizations qualified       (5 rejected · 2 unscored)
+ 57  buyers identified
+ 23  email addresses               (5 usable · the rest role mailboxes)
 ─────────────────────────────────────
   5  ACCEPTED PROSPECTS
- 27  missing contact
+ 52  missing contact
   0  insufficient evidence
 ```
 
-678 jobs succeeded, **0 failed**. 365 raw documents, 322 evidence rows, 48 MB.
+| Conversion | Rate |
+|---|---|
+| organization → qualified | 84% |
+| qualified → ≥1 buyer | 61% |
+| **buyer → usable contact** | **8.8%** |
+| **buyer → accepted prospect** | **8.8%** |
 
-**Read the ratio, not the headline.** Buyer discovery works — 32 real decision
-makers found and classified. Contact acquisition is where the funnel narrows,
-and §4 now gives a reason for **every one** of the 27.
+**The ratio got worse, and that is the honest reading.** The imprint pilot (§7)
+added 20 organizations and 25 real Tier-1 buyers and produced **zero** contacts,
+so `missing_contact` grew from 27 to 52. The buyers are real; the ratio is the
+truth about them, and it is left visible rather than hidden by removing them.
 
 ### The five that work, end to end
 
@@ -109,21 +123,23 @@ and §4 now gives a reason for **every one** of the 27.
 | Louise Ash | Clearleft | `louise.ash@clearleft.com` | observed on the company site |
 | Richard Rutter | Clearleft | booking link | `calendar.app.google/…` |
 
-**All five addresses were observed. Not one was produced by guessing a
-pattern.** Every address in the database is `acquisition_method = observed`;
-zero inferred addresses have ever been strong enough to accept.
+**All five addresses were observed.** Every address in the database is
+`acquisition_method = observed`; no inferred address has ever been strong
+enough to accept.
 
----
-
-## 4. Why 27 buyers are unreachable
+## 4. Why 52 buyers are unreachable
 
 `contact-gaps` runs a diagnosis over every buyer without a usable contact and
 answers one question: *would more work help?*
 
 | Gap | N | Share | More work? |
 |---|---|---|---|
-| `no_public_contact` | 26 | 96% | **No.** Every free strategy ran and found nothing |
-| `pattern_undetermined` | 1 | 4% | Yes — one more observed address at that domain |
+| `no_public_contact` | 35 | 67% | **No.** Every free strategy ran and found nothing |
+| `pattern_undetermined` | 12 | 23% | Yes — one more observed address at that domain |
+| `site_barely_crawled` | 5 | 10% | Yes — crawl more of the company's own site |
+
+**17 of the 52 are still actionable.** The operator can see which, per person,
+in the contact queue (§2).
 
 **This is the finding, and it is uncomfortable.** thoughtbot, PostHog, Plausible,
 Dropbox, Stripe, Redgate and Scandit publish **no personal contact details
@@ -220,31 +236,56 @@ reporting that they publish nothing to find.
 
 ## 7. What's being built next
 
-### The agency hypothesis
+Two hypotheses have now been tested and written up in full in
+`ACQUISITION_STRATEGY_R2.md`. Both failed, and the second failed usefully.
 
-**Four of the five accepted prospects came from one company: Clearleft, a design
-agency.** That is unlikely to be luck.
+### Tested: "agencies publish their people" — **refuted**
 
-An agency publishes its people because **the people are the product** — you hire
-Clearleft partly because Jeremy Keith works there, so his name, his role and his
-own website are the marketing. Stripe does not publish a PM's address because
-nobody buys Stripe for a specific person.
+Four of five accepted prospects came from Clearleft, a design agency. Our own
+corpus refutes the generalisation: five agencies, and only Clearleft produces
+contacts. **Thoughtbot is the counter-example** — 76 pages crawled, 4 buyers,
+**0** personal contacts. Being an agency does not predict reachability.
 
-If that holds, **contact yield is a function of business model, not company
-size** — and the current discovery surface is systematically on the wrong side
-of it. Size bands were already removed as an inclusion gate (D-011 superseded);
-this says the replacement signal is *how the company sells*, not how big it is.
+### Tested: "legal compulsion beats voluntary disclosure" — **refuted, usefully**
 
-**Next work: agency and consultancy discovery sources**, and a measurement of
-contact yield by business model rather than by headcount. The hypothesis is
-falsifiable, which is the point — if agency-sourced companies do not convert
-better, that is a real result and the search moves on.
+Germany and Austria compel a commercial website to name the natural persons
+authorised to represent the company. 20 DE/AT companies were seeded and run
+end to end against criteria fixed in advance.
 
-**Explicitly not the plan:** acquiring thousands more companies. Volume against
-a surface that yields no contacts produces a larger number of unreachable
-buyers, which is not progress.
+| Metric | Baseline | Target | Measured | |
+|---|---|---|---|---|
+| buyer → usable contact | 16% | ≥ 25% | **0%** | ✗ |
+| accepted prospects | 5 | ≥ 8 | **5** | ✗ |
+| false person names | 0 | 0 | 0 | ✓ |
 
----
+**It is an excellent buyer source and a useless contact source.** Every imprint
+we could fetch produced at least one named Tier-1 officer — 22 across 10 pages,
+with statutory provenance, for one request. And **0 of 10 published a personal
+address** for any officer they name; every compelled email is `info@`, `hallo@`
+or `hello@`.
+
+**The generalisable finding: legal compulsion produces named people, not
+reachable people.** The statute requires that the *company* be contactable and
+is satisfied by a shared mailbox. It says nothing about the individual. That
+rules out the whole class at once — Handelsregister, Companies House, FCA, SEC
+officer filings — so those are downgraded rather than built.
+
+Chefkoch is the instructive case: its imprint *does* carry a person-level
+address, and the strategy correctly declined to attach it, because that person
+is the §18 MStV content officer and not one of the five managing directors
+listed above him.
+
+### What survives
+
+The only supported predictor remains a property of the **person**, not the
+company: three of the five accepted contacts are not on the employer's domain
+at all — a personal domain, a free provider, a personal booking link. The
+individual maintains a public professional identity and publishes a way to be
+reached on it.
+
+**So the next question is not "which source lists more companies" but "where
+does a person publish their own contact details".** Explicitly not the plan:
+acquiring more organizations. The pilot just demonstrated what that produces.
 
 ## 8. Architecture
 
@@ -437,22 +478,24 @@ Recorded rather than quietly tolerated.
 
 ## 14. Roadmap
 
-Ordered by measured impact, not by ease.
+Ordered by measured impact. Reordered by §7's results.
 
 | | Work | Why now |
 |---|---|---|
-| 1 | **Agency / consultancy discovery sources** | §7. The measured bottleneck is which companies we discover, and the agency hypothesis is testable |
-| 2 | Contact yield by business model | Replaces headcount as the signal that predicts reachability |
-| 3 | Companies House officers adapter | Free, official UK director data — discovery and Tier-1 buyers from one source |
-| 4 | Observed headcount | Removes the last inferred ICP criterion |
+| 1 | **A person-keyed contact source** | §7: the only supported predictor is the individual's own web presence. Every accepted prospect came from it |
+| 2 | Close the 17 actionable gaps (§4) | 12 need one more observed address; 5 need more of the company's own site. Cheapest accepted prospects available |
+| 3 | Observed headcount | Removes the last inferred ICP criterion |
+| 4 | Country coverage (§13) | Only 2 of 43 organizations have one, and the ICP is geography-scoped |
 | 5 | Evidence archive restore test | Closes the backup gate |
 | 6 | **Independent review → fix → retest** | Mandatory before V1 |
 
----
+**Downgraded by measurement:** Contracts Finder and Companies House. Both are
+organization/buyer sources whose contact leg was assumed rather than shown, and
+§7 explains why that assumption fails for statutory sources generally.
 
 ## 15. Git
 
-**18 commits, none pushed** to
+**23 commits, none pushed** to
 `git@github.com:singharpitt/Prospect-Research-Agent.git`.
 
 Held deliberately. The independent review has not run, and **git history is not
@@ -465,10 +508,10 @@ because commits exist.
 
 | | |
 |---|---|
-| Backend | 62 files · ~16,200 lines |
+| Backend | 63 files · ~16,900 lines |
 | Tests | 21 files · ~5,400 lines · **903 passing, 0 failing** |
-| Frontend | 14 files · ~3,300 lines |
-| Database | 23 tables · 322 evidence rows · 365 raw documents · 48 MB |
+| Frontend | 15 files · ~3,700 lines |
+| Database | 23 tables · 537 evidence rows · 563 raw documents |
 | Decisions documented | 34 (D-001…D-034) |
 
 ---

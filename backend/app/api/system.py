@@ -86,9 +86,41 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
             stmt = stmt.where(Prospect.status == status)
         return db.execute(stmt).scalar_one()
 
+    buyers = db.execute(
+        select(func.count(Person.id)).where(Person.buyer_tier != BuyerTier.NON_BUYER)
+    ).scalar_one()
+
+    # Two different things, deliberately counted separately. A candidate is any
+    # contact detail we hold at all; a usable contact is one strong enough to
+    # act on. Reporting only the first would make the funnel look far healthier
+    # than it is, which is the exact overclaim this product exists to avoid.
+    contact_candidates = db.execute(
+        select(func.count(func.distinct(Email.person_id))).where(
+            Email.person_id.is_not(None)
+        )
+    ).scalar_one()
+    usable_contacts = db.execute(
+        select(func.count(func.distinct(Email.person_id))).where(
+            Email.person_id.is_not(None),
+            Email.status.in_([EmailStatus.DELIVERABLE, EmailStatus.ACCEPT_ALL]),
+        )
+    ).scalar_one()
+    usable_contacts += db.execute(
+        select(func.count(Person.id)).where(
+            Person.buyer_tier != BuyerTier.NON_BUYER,
+            Person.booking_url.is_not(None),
+            Person.id.not_in(select(Email.person_id).where(Email.person_id.is_not(None))),
+        )
+    ).scalar_one()
+    accepted = count_prospects(ProspectStatus.ACCEPTED)
+
     return DashboardStats(
+        contact_candidates=contact_candidates,
+        usable_contacts=usable_contacts,
+        buyer_to_contact_pct=round(100 * usable_contacts / buyers, 1) if buyers else 0.0,
+        buyer_to_accepted_pct=round(100 * accepted / buyers, 1) if buyers else 0.0,
         prospects_total=count_prospects(),
-        prospects_accepted=count_prospects(ProspectStatus.ACCEPTED),
+        prospects_accepted=accepted,
         prospects_missing_contact=count_prospects(ProspectStatus.MISSING_CONTACT),
         prospects_insufficient_evidence=count_prospects(
             ProspectStatus.INSUFFICIENT_EVIDENCE
@@ -106,9 +138,7 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
         domains_verified=db.execute(
             select(func.count(Domain.id)).where(Domain.status == DomainStatus.VERIFIED)
         ).scalar_one(),
-        buyers_total=db.execute(
-            select(func.count(Person.id)).where(Person.buyer_tier != BuyerTier.NON_BUYER)
-        ).scalar_one(),
+        buyers_total=buyers,
         emails_deliverable=db.execute(
             select(func.count(Email.id)).where(Email.status == EmailStatus.DELIVERABLE)
         ).scalar_one(),

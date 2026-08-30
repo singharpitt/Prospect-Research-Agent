@@ -281,6 +281,37 @@ class MergeReviewOut(ORMModel):
     decided_at: datetime
 
 
+class ContactQueueItem(BaseModel):
+    """One buyer we cannot reach yet, and what would change that."""
+
+    person_id: str
+    full_name: str
+    title: str | None = None
+    buyer_tier: str
+    organization: str
+    domain: str | None = None
+    gap: str
+    #: Plain-language reason, specific to this person.
+    detail: str
+    #: What the operator or the platform could do next.
+    next_action: str
+    #: Strategies the waterfall has already run, in order.
+    strategies_attempted: list[str] = []
+    requests_spent: int = 0
+    evidence_count: int = 0
+    confidence: float = 0.0
+    pages_stored: int = 0
+    profile_url: str | None = None
+    linkedin_url: str | None = None
+
+
+class ContactQueueResponse(BaseModel):
+    items: list[ContactQueueItem]
+    total: int
+    #: Counts per gap, most common first.
+    gaps: list[dict] = []
+
+
 class DashboardStats(BaseModel):
     # The funnel's real end. Listed first because it is the product; the
     # organization counts below are inputs to it.
@@ -298,6 +329,13 @@ class DashboardStats(BaseModel):
     domains_verified: int
     buyers_total: int
     emails_deliverable: int
+    #: Any contact detail at all, however weak — the top of the contact funnel.
+    contact_candidates: int = 0
+    #: Contacts strong enough to act on. The gap between this and
+    #: contact_candidates is the work the acquisition layer still owes.
+    usable_contacts: int = 0
+    buyer_to_contact_pct: float = 0.0
+    buyer_to_accepted_pct: float = 0.0
     evidence_rows: int
     raw_documents: int
     raw_bytes: int

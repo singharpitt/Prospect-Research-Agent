@@ -12,6 +12,7 @@ import OrganizationDetail from "./pages/OrganizationDetail";
 import Sources from "./pages/Sources";
 import CrawlHealth from "./pages/CrawlHealth";
 import DataQuality from "./pages/DataQuality";
+import ContactQueue from "./pages/ContactQueue";
 
 const TITLES: Record<string, string> = {
   "/": "Overview",
@@ -136,6 +137,13 @@ export default function App() {
             <span className="count">{num(stats.data?.organizations_qualified)}</span>
           </NavLink>
 
+          <NavLink to="/contact-queue">
+            Contact queue
+            <span className="count">
+              {num((stats.data?.buyers_total ?? 0) - (stats.data?.usable_contacts ?? 0))}
+            </span>
+          </NavLink>
+
           <div className="nav-label">Operations</div>
           <NavLink to="/sources">Sources</NavLink>
           <NavLink to="/crawl">
@@ -219,6 +227,7 @@ export default function App() {
             <Route path="/organizations" element={<Organizations />} />
             <Route path="/prospects/:id" element={<ProspectDetail />} />
             <Route path="/organizations/:id" element={<OrganizationDetail />} />
+            <Route path="/contact-queue" element={<ContactQueue />} />
             <Route path="/sources" element={<Sources />} />
             <Route path="/crawl" element={<CrawlHealth />} />
             <Route path="/quality" element={<DataQuality />} />

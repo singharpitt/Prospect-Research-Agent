@@ -320,10 +320,41 @@ export interface DashboardStats {
   raw_documents: number;
   raw_bytes: number;
   deduplicated_fetches: number;
+  /** Any contact detail at all — the top of the contact funnel. */
+  contact_candidates: number;
+  /** Contacts strong enough to act on. */
+  usable_contacts: number;
+  buyer_to_contact_pct: number;
+  buyer_to_accepted_pct: number;
   merge_reviews_pending: number;
   hosts_in_cooldown: number;
   hosts_banned: number;
   queue: QueueStat[];
+}
+
+export interface ContactQueueItem {
+  person_id: string;
+  full_name: string;
+  title: string | null;
+  buyer_tier: string;
+  organization: string;
+  domain: string | null;
+  gap: string;
+  detail: string;
+  next_action: string;
+  strategies_attempted: string[];
+  requests_spent: number;
+  evidence_count: number;
+  confidence: number;
+  pages_stored: number;
+  profile_url: string | null;
+  linkedin_url: string | null;
+}
+
+export interface ContactQueueResponse {
+  items: ContactQueueItem[];
+  total: number;
+  gaps: { gap: string; count: number; share: number; remedy?: string }[];
 }
 
 export interface SourceOut {

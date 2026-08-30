@@ -158,41 +158,61 @@ export default function Dashboard() {
           </Section>
 
           <Section title="Funnel">
-            <table className="data">
-              <tbody>
-                {[
-                  ["Discovered", data.organizations_discovered],
-                  ["Qualified", data.organizations_qualified],
-                  ["Active (with buyers)", data.organizations_active],
-                  ["Rejected by ICP", data.organizations_rejected],
-                ].map(([label, value]) => (
-                  <tr key={String(label)}>
-                    <td>{label}</td>
-                    <td className="num" style={{ width: 90 }}>
-                      {num(Number(value))}
-                    </td>
-                    <td style={{ width: 120 }}>
-                      <span className="score tier-b">
-                        <span className="bar">
-                          <i
-                            style={{
-                              width: `${
-                                data.organizations_total > 0
-                                  ? Math.min(
-                                      100,
-                                      (Number(value) / data.organizations_total) * 100,
-                                    )
-                                  : 0
-                              }%`,
-                            }}
-                          />
-                        </span>
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {/* The chain the product is actually judged on. Organizations are
+                an input; the last row is the output, and the percentages
+                between them are where the work is. */}
+            {(() => {
+              const stages: [string, number][] = [
+                ["Qualified organizations", data.organizations_qualified],
+                ["Buyers identified", data.buyers_total],
+                ["Contact candidates", data.contact_candidates],
+                ["Usable contacts", data.usable_contacts],
+                ["Accepted prospects", data.prospects_accepted],
+              ];
+              const top = Math.max(1, ...stages.map(([, v]) => v));
+              return (
+                <table className="data funnel">
+                  <tbody>
+                    {stages.map(([label, value], i) => {
+                      const prev = i > 0 ? stages[i - 1][1] : null;
+                      const pct = prev && prev > 0 ? (value / prev) * 100 : null;
+                      return (
+                        <tr key={label} className={i === stages.length - 1 ? "is-output" : ""}>
+                          <td>{label}</td>
+                          <td className="num" style={{ width: 78 }}>
+                            {num(value)}
+                          </td>
+                          <td className="num muted small" style={{ width: 66 }}>
+                            {pct === null ? "" : `${pct.toFixed(0)}%`}
+                          </td>
+                          <td style={{ width: 110 }}>
+                            <span className="score tier-b">
+                              <span className="bar">
+                                <i style={{ width: `${Math.min(100, (value / top) * 100)}%` }} />
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              );
+            })()}
+            <div className="conversion-row">
+              <Stat
+                label="Buyer → contact"
+                value={`${data.buyer_to_contact_pct}%`}
+                sub="a buyer we can actually reach"
+                alert={data.buyer_to_contact_pct < 20}
+              />
+              <Stat
+                label="Buyer → accepted"
+                value={`${data.buyer_to_accepted_pct}%`}
+                sub="the end-to-end rate"
+                alert={data.buyer_to_accepted_pct < 20}
+              />
+            </div>
           </Section>
         </div>
       </div>

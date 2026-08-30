@@ -461,3 +461,94 @@ table.data tbody tr.clickable { cursor: pointer; }
   }
   .sidebar.open { transform: none; box-shadow: var(--shadow-pop); }
 }
+
+/* ---- Contact kind and state ------------------------------------------- *
+ * A company mailbox must never read as a way to reach a person, and an
+ * inferred address must never read as an observed one. Both distinctions are
+ * carried by colour and by a word, because colour alone is not a label.       */
+
+.ck {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: calc(var(--font-size-sm) - 1px);
+  font-family: var(--font-ui);
+  text-transform: lowercase;
+  letter-spacing: 0.01em;
+  vertical-align: baseline;
+}
+.ck-person { background: var(--ok-bg, rgba(46, 160, 92, 0.14)); color: var(--ok, #2ea05c); }
+.ck-company { background: rgba(200, 140, 20, 0.16); color: var(--warn, #c88c14); }
+.ck-phone { background: rgba(90, 120, 200, 0.16); color: #5a78c8; }
+.ck-other { background: rgba(120, 120, 140, 0.16); color: var(--text-muted); }
+
+.addr-person { font-weight: 500; }
+/* Deliberately quieter: it is the weaker thing. */
+.addr-company { color: var(--text-muted); }
+
+.cq,
+.cv {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: calc(var(--font-size-sm) - 1px);
+  font-family: var(--font-ui);
+}
+.cq-observed { background: rgba(46, 160, 92, 0.12); color: var(--ok, #2ea05c); }
+.cq-inferred { background: rgba(200, 140, 20, 0.18); color: var(--warn, #c88c14); font-weight: 600; }
+.cv-ok { background: rgba(46, 160, 92, 0.10); color: var(--ok, #2ea05c); }
+.cv-warn { background: rgba(200, 140, 20, 0.12); color: var(--warn, #c88c14); }
+.cv-bad { background: rgba(200, 60, 60, 0.14); color: var(--bad, #c83c3c); }
+
+/* ---- Contact queue ----------------------------------------------------- */
+
+.gap-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.gap-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  font-family: var(--font-ui);
+}
+.gap-chip:hover { border-color: var(--accent); }
+.gap-chip.is-active { border-color: var(--accent); background: var(--surface-raised); }
+/* Terminal gaps are finished work, not pending work. */
+.gap-chip.is-terminal { opacity: 0.62; }
+.gap-chip-n { font-size: var(--font-size-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.gap-chip-label { font-size: var(--font-size-sm); color: var(--text-muted); }
+
+.contact-state {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: var(--font-size-sm);
+}
+.contact-state.is-open { background: rgba(200, 140, 20, 0.16); color: var(--warn, #c88c14); }
+.contact-state.is-terminal { background: rgba(120, 120, 140, 0.14); color: var(--text-muted); }
+
+.strategy-chip {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: calc(var(--font-size-sm) - 1px);
+}
+.next-action { color: var(--text); }
+.subtle-link { margin-left: 6px; font-size: var(--font-size-sm); color: var(--text-muted); }
+.strong { font-weight: 600; }
+.small { font-size: var(--font-size-sm); }
+.muted { color: var(--text-muted); }
+
+.funnel tr.is-output td { font-weight: 600; }
+.conversion-row { display: flex; gap: 14px; margin-top: 12px; }
+.conversion-row .stat { flex: 1; }

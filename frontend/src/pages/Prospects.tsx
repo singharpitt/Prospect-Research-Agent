@@ -38,6 +38,56 @@ const STATUS_HELP: Record<string, string> = {
   pending: "Not yet evaluated",
 };
 
+
+/** What kind of contact this is.
+ *
+ * A shared company mailbox is not a way to reach a person, and a table that
+ * renders `info@acme.com` in the same column, in the same style, as
+ * `jane@acme.com` invites the operator to treat them as equivalent. They are
+ * not, so the kind is on the row and the company mailbox is styled as the
+ * weaker thing it is.
+ */
+function contactKind(p: ProspectSummary): { label: string; cls: string } | null {
+  if (p.email_address) {
+    return p.email_status === "role_account"
+      ? { label: "company mailbox", cls: "ck-company" }
+      : { label: "person email", cls: "ck-person" };
+  }
+  if (p.phone) return { label: "phone", cls: "ck-phone" };
+  if (p.booking_url) return { label: "booking link", cls: "ck-other" };
+  return null;
+}
+
+/** How the address was obtained — never conflated with whether it validates. */
+const ACQUISITION_LABEL: Record<string, string> = {
+  observed: "observed",
+  pattern_inferred: "inferred",
+  structured: "structured",
+  provided: "provided",
+};
+
+/** What validation established. DNS and MX are not a delivery guarantee, and
+ *  nothing here may read as one: no SMTP probe is performed anywhere. */
+const VALIDATION: Record<string, { label: string; cls: string; title: string }> = {
+  deliverable: {
+    label: "validated",
+    cls: "cv-ok",
+    title: "Domain resolves and accepts mail. The mailbox itself was not probed.",
+  },
+  accept_all: {
+    label: "unverified",
+    cls: "cv-warn",
+    title: "The domain accepts every address, so acceptance proves nothing about this one.",
+  },
+  role_account: {
+    label: "unverified",
+    cls: "cv-warn",
+    title: "A shared mailbox, not a person.",
+  },
+  undeliverable: { label: "rejected", cls: "cv-bad", title: "The domain cannot receive mail." },
+  unknown: { label: "unverified", cls: "cv-warn", title: "Not yet validated." },
+};
+
 const COLUMNS = [
   { key: "name", label: "Prospect", sortable: true },
   { key: "title", label: "Title" },
@@ -45,9 +95,9 @@ const COLUMNS = [
   { key: "company", label: "Company", sortable: true },
   { key: "country", label: "Country", width: 86 },
   { key: "size", label: "Size", width: 92 },
-  { key: "email", label: "Email", width: 230 },
-  { key: "email_status", label: "Email state", width: 150 },
-  { key: "phone", label: "Phone", width: 140 },
+  { key: "email", label: "Contact", width: 250 },
+  { key: "email_status", label: "Contact state", width: 190 },
+  { key: "phone", label: "Other", width: 140 },
   { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 92 },
   { key: "relevance", label: "Fit", sortable: true, numeric: true, width: 70 },
   { key: "confidence", label: "Confidence", sortable: true, numeric: true, width: 108 },
@@ -240,9 +290,23 @@ export default function Prospects() {
                     <td style={{ color: "var(--text-muted)" }}>{p.size_band ?? "—"}</td>
                     <td className="mono" title={p.email_address ?? ""}>
                       {p.email_address ? (
-                        <a href={safeMailto(p.email_address)} onClick={(e) => e.stopPropagation()}>
-                          {p.email_address}
-                        </a>
+                        <>
+                          <a
+                            href={safeMailto(p.email_address)}
+                            onClick={(e) => e.stopPropagation()}
+                            className={
+                              p.email_status === "role_account" ? "addr-company" : "addr-person"
+                            }
+                          >
+                            {p.email_address}
+                          </a>
+                          {(() => {
+                            const kind = contactKind(p);
+                            return kind ? (
+                              <span className={`ck ${kind.cls}`}>{kind.label}</span>
+                            ) : null;
+                          })()}
+                        </>
                       ) : (
                         <span style={{ color: "var(--text-faint)" }}>—</span>
                       )}
@@ -250,17 +314,29 @@ export default function Prospects() {
                     <td>
                       {p.email_status ? (
                         <>
-                          {p.email_status}
-                          {/* An inferred address must never read as an observed
-                              one, so the distinction is on the row itself. */}
-                          {p.email_acquisition === "pattern_inferred" ? (
-                            <span
-                              title="Generated from the organization's observed address pattern — not seen directly"
-                              style={{ color: "var(--warn)", marginLeft: 5 }}
-                            >
-                              inferred
-                            </span>
-                          ) : null}
+                          {/* Two independent axes. How we got it, and what we
+                              proved about it — collapsing them is the overclaim
+                              that makes a bought list worthless. */}
+                          <span
+                            className={`cq ${
+                              p.email_acquisition === "pattern_inferred" ? "cq-inferred" : "cq-observed"
+                            }`}
+                            title={
+                              p.email_acquisition === "pattern_inferred"
+                                ? "Generated from the organization's observed address pattern — never seen directly"
+                                : "Read from a page we fetched"
+                            }
+                          >
+                            {ACQUISITION_LABEL[p.email_acquisition ?? ""] ?? p.email_acquisition ?? "—"}
+                          </span>
+                          {(() => {
+                            const v = VALIDATION[p.email_status] ?? VALIDATION.unknown;
+                            return (
+                              <span className={`cv ${v.cls}`} title={v.title}>
+                                {v.label}
+                              </span>
+                            );
+                          })()}
                         </>
                       ) : (
                         <span style={{ color: "var(--text-faint)" }}>—</span>
@@ -268,7 +344,10 @@ export default function Prospects() {
                     </td>
                     <td className="mono">
                       {p.phone ? (
-                        <a href={safeTel(p.phone)} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
+                        <>
+                          <a href={safeTel(p.phone)} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
+                          <span className="ck ck-phone">phone</span>
+                        </>
                       ) : p.booking_url ? (
                         <a
                           href={safeHref(p.booking_url)}
