@@ -222,7 +222,15 @@ class SourceOut(BaseModel):
     organizations_qualified: int
     domains_resolved: int
     buyers_found: int
+    contacts_found: int = 0
+    prospects: int = 0
+    prospects_accepted: int = 0
+    #: The metric the scoreboard exists for: what share of what this source
+    #: discovered became someone an operator can actually act on.
+    accepted_per_organization: float | None = None
     qualification_rate: float | None = None
+    buyer_rate: float | None = None
+    contact_rate: float | None = None
     creation_rate: float | None = None
     fetch_success_rate: float | None = None
     corroborations: int

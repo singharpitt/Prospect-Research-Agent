@@ -335,6 +335,12 @@ export interface SourceOut {
   organizations_qualified: number;
   domains_resolved: number;
   buyers_found: number;
+  contacts_found: number;
+  prospects: number;
+  prospects_accepted: number;
+  accepted_per_organization: number | null;
+  buyer_rate: number | null;
+  contact_rate: number | null;
   qualification_rate: number | null;
   creation_rate: number | null;
   fetch_success_rate: number | null;

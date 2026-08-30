@@ -71,8 +71,17 @@ export default function Sources() {
               <th className="num" style={{ width: 90 }}>
                 Qualified
               </th>
-              <th className="num" style={{ width: 100 }}>
-                Qual. rate
+              <th className="num" style={{ width: 80 }}>
+                Buyers
+              </th>
+              <th className="num" style={{ width: 90 }}>
+                Contacts
+              </th>
+              <th className="num" style={{ width: 90 }}>
+                Accepted
+              </th>
+              <th className="num" style={{ width: 110 }}>
+                Accepted/org
               </th>
               <th className="num" style={{ width: 100 }}>
                 Fetch success
@@ -97,11 +106,22 @@ export default function Sources() {
                 <td className="num">{num(s.records_seen)}</td>
                 <td className="num">{num(s.organizations_created)}</td>
                 <td className="num">{num(s.organizations_qualified)}</td>
+                <td className="num">{num(s.buyers_found)}</td>
                 <td
                   className="num"
-                  title="Share of created organizations that passed ICP — the metric that decides crawl budget"
+                  style={{ color: s.buyers_found > 0 && s.contacts_found === 0 ? "var(--warn)" : undefined }}
+                  title="Buyers with a contact path. Buyers without one cannot become prospects."
                 >
-                  {percent(s.qualification_rate, 1)}
+                  {num(s.contacts_found)}
+                </td>
+                <td className="num">
+                  <strong>{num(s.prospects_accepted)}</strong>
+                </td>
+                <td
+                  className="num"
+                  title="Accepted prospects per organization discovered — the metric that decides where crawl budget goes"
+                >
+                  {percent(s.accepted_per_organization, 1)}
                 </td>
                 <td className="num">{percent(s.fetch_success_rate, 1)}</td>
                 <td title={absolute(s.last_run_at)}>{ago(s.last_run_at)}</td>

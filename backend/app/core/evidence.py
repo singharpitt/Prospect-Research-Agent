@@ -452,17 +452,112 @@ def record_agreement(session: Session, source_id: uuid.UUID | None, *, agreed: b
 
 
 def source_scoreboard(session: Session) -> list[dict[str, Any]]:
-    """Measured per-source yield (spec §14) -- what the UI's Sources page shows."""
-    rows = session.execute(
-        select(Source).order_by(Source.key)
-    ).scalars().all()
+    """Measured per-source funnel, all the way to accepted prospects (spec §28).
+
+    Computed live rather than read from counters. Counters drift: they are
+    incremented by whichever stage happens to run, never decremented, and a
+    prospect that stops being accepted leaves its increment behind. Worse, the
+    stage that *finds* a buyer is the company-site crawl, so incrementing there
+    credited every buyer to `company_site` and showed the ATS source that
+    actually discovered the organization as producing none — making the one
+    table that decides where crawl budget goes actively misleading.
+
+    Attribution follows the organization's **discovering** source throughout,
+    because that is the question being asked: which source, at the top of the
+    funnel, ends up producing prospects at the bottom.
+    """
+    from sqlalchemy import case, distinct, func, select
+
+    from app.models.base import BuyerTier, DomainStatus, OrgStatus, ProspectStatus
+    from app.models.organization import Domain, Organization
+    from app.models.person import Email, Person
+    from app.models.prospect import Prospect
+
+    sources = session.execute(select(Source).order_by(Source.key)).scalars().all()
+
+    # The organizations each source discovered: the earliest name observation
+    # attributes the organization to whoever found it first.
+    first_seen = (
+        select(
+            Evidence.organization_id.label("organization_id"),
+            func.min(Evidence.observed_at).label("first_at"),
+        )
+        .where(Evidence.attribute == "organization.name")
+        .group_by(Evidence.organization_id)
+        .subquery()
+    )
+    origin = (
+        select(
+            Evidence.organization_id.label("organization_id"),
+            Source.key.label("source_key"),
+        )
+        .join(Source, Evidence.source_id == Source.id)
+        .join(
+            first_seen,
+            (first_seen.c.organization_id == Evidence.organization_id)
+            & (first_seen.c.first_at == Evidence.observed_at),
+        )
+        .where(Evidence.attribute == "organization.name")
+        .subquery()
+    )
+
+    funnel_rows = session.execute(
+        select(
+            origin.c.source_key,
+            func.count(distinct(Organization.id)).label("organizations"),
+            func.count(
+                distinct(
+                    case(
+                        (
+                            Organization.status.in_(
+                                [OrgStatus.QUALIFIED, OrgStatus.ACTIVE]
+                            ),
+                            Organization.id,
+                        )
+                    )
+                )
+            ).label("qualified"),
+            func.count(distinct(Domain.id)).label("domains_resolved"),
+            func.count(distinct(Person.id)).label("buyers"),
+            func.count(distinct(Email.id)).label("contacts"),
+            func.count(distinct(Prospect.id)).label("prospects"),
+            func.count(
+                distinct(
+                    case((Prospect.status == ProspectStatus.ACCEPTED, Prospect.id))
+                )
+            ).label("accepted"),
+        )
+        .select_from(origin)
+        .join(Organization, Organization.id == origin.c.organization_id)
+        .outerjoin(
+            Domain,
+            (Domain.organization_id == Organization.id)
+            & (Domain.status == DomainStatus.VERIFIED),
+        )
+        .outerjoin(
+            Person,
+            (Person.organization_id == Organization.id)
+            & (Person.buyer_tier != BuyerTier.NON_BUYER),
+        )
+        .outerjoin(Email, Email.person_id == Person.id)
+        .outerjoin(Prospect, Prospect.person_id == Person.id)
+        .where(Organization.status != OrgStatus.MERGED)
+        .group_by(origin.c.source_key)
+    ).all()
+
+    funnel = {row.source_key: row for row in funnel_rows}
 
     scoreboard = []
-    for source in rows:
+    for source in sources:
+        row = funnel.get(source.key)
+        organizations = int(row.organizations) if row else 0
+        qualified = int(row.qualified) if row else 0
+        buyers = int(row.buyers) if row else 0
+        contacts = int(row.contacts) if row else 0
+        accepted = int(row.accepted) if row else 0
         seen = source.records_seen or 0
-        created = source.organizations_created or 0
-        qualified = source.organizations_qualified or 0
         fetches = (source.fetch_successes or 0) + (source.fetch_failures or 0)
+
         scoreboard.append(
             {
                 "key": source.key,
@@ -471,13 +566,24 @@ def source_scoreboard(session: Session) -> list[dict[str, Any]]:
                 "enabled": source.enabled,
                 "trust_score": round(source.trust_score, 3),
                 "records_seen": seen,
-                "organizations_created": created,
+                "organizations_created": organizations,
                 "organizations_qualified": qualified,
-                "domains_resolved": source.domains_resolved or 0,
-                "buyers_found": source.buyers_found or 0,
-                # The metric that actually decides where to spend crawl budget.
-                "qualification_rate": round(qualified / created, 4) if created else None,
-                "creation_rate": round(created / seen, 4) if seen else None,
+                "domains_resolved": int(row.domains_resolved) if row else 0,
+                "buyers_found": buyers,
+                "contacts_found": contacts,
+                "prospects": int(row.prospects) if row else 0,
+                "prospects_accepted": accepted,
+                # The metric the whole table exists for: what fraction of what
+                # this source discovered became someone an operator can act on.
+                "accepted_per_organization": (
+                    round(accepted / organizations, 4) if organizations else None
+                ),
+                "qualification_rate": (
+                    round(qualified / organizations, 4) if organizations else None
+                ),
+                "buyer_rate": round(buyers / organizations, 4) if organizations else None,
+                "contact_rate": round(contacts / buyers, 4) if buyers else None,
+                "creation_rate": round(organizations / seen, 4) if seen else None,
                 "fetch_success_rate": (
                     round((source.fetch_successes or 0) / fetches, 4) if fetches else None
                 ),
