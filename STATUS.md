@@ -275,17 +275,57 @@ address, and the strategy correctly declined to attach it, because that person
 is the §18 MStV content officer and not one of the five managing directors
 listed above him.
 
-### What survives
+### What survives — corrected
 
-The only supported predictor remains a property of the **person**, not the
-company: three of the five accepted contacts are not on the employer's domain
-at all — a personal domain, a free provider, a personal booking link. The
-individual maintains a public professional identity and publishes a way to be
-reached on it.
+The earlier write-up concluded "the individual publishes a way to be reached on
+their own web presence". **That is too narrow, and our own data says so.** The
+five accepted prospects arrived through five *different* surfaces, and two are
+not the person's property at all:
 
-**So the next question is not "which source lists more companies" but "where
-does a person publish their own contact details".** Explicitly not the plan:
-acquiring more organizations. The pilot just demonstrated what that produces.
+| Person | Surface | Whose property? |
+|---|---|---|
+| Jeremy Keith | personal domain `adactio.com` | his |
+| Chris How | free provider, reached from a personal site | his |
+| Richard Rutter | booking link | his |
+| Jason Fried | sibling company domain `basecamp.com` | a company's |
+| Louise Ash | employer domain `clearleft.com` | her employer's |
+
+Three of five are self-published, which is exactly what made the narrower
+theory look supported. Building on it would have excluded two of the five cases
+the system has already solved.
+
+**The supported statement is weaker and more useful:** *some decision-makers
+have a public, person-level contact surface somewhere on the web.* Where it
+lives is not predictable from the company, and not predictable from the person
+either. It has to be searched for.
+
+### The next problem, stated properly
+
+Not "find more company sources". It is:
+
+> Given a known buyer identity — person, role, organization, domain, country,
+> aliases, existing evidence — discover public web surfaces belonging to **that
+> exact person**, and extract legitimate contact evidence from them.
+
+This adds a stage to the acquisition graph (D-036):
+
+```
+organization → buyer → PUBLIC IDENTITY SURFACE → contact → prospect
+```
+
+with provenance and confidence on **every edge**, because the source that finds
+the company, the source that names the buyer, the source that finds their
+public surface and the source that yields the contact are four different things
+and were never required to be the same (D-035).
+
+A buyer may have zero, one or many surfaces. They are ranked, tried cheapest
+first, and the search stops when the evidence suffices — the same shape as the
+existing contact waterfall, one level up.
+
+**The critical funnel from here:**
+`buyers attempted → identity surfaces found → contact candidates → usable
+contacts → accepted prospects`, against a 16% buyer→contact baseline and 5
+accepted, without touching the acceptance criteria.
 
 ## 8. Architecture
 
@@ -489,9 +529,14 @@ Ordered by measured impact. Reordered by §7's results.
 | 5 | Evidence archive restore test | Closes the backup gate |
 | 6 | **Independent review → fix → retest** | Mandatory before V1 |
 
-**Downgraded by measurement:** Contracts Finder and Companies House. Both are
-organization/buyer sources whose contact leg was assumed rather than shown, and
-§7 explains why that assumption fails for statutory sources generally.
+**Reclassified, not discarded (D-035).** Every source is now graded in four
+roles independently — organization, buyer, identity-expansion, contact — because
+grading a source as one thing lost real value twice. ATS boards are a working
+organization source that is useless for contacts. The statutory imprint is the
+strongest **buyer** source we have (22 named Tier-1 officers from 10 pages, one
+request each, legal provenance) and measured zero as a contact source. Both are
+kept, each in the role it earned. Companies House and Contracts Finder are
+queued as buyer/organization sources, not as contact sources.
 
 ## 15. Git
 

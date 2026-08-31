@@ -729,3 +729,58 @@ a Mastodon handle (`bocoup@fosstodon.org`), retina image filenames
 (`construction-hero@2x.jpg`), documentation placeholders (`jane.diaz@stripe.com`,
 `name@company.com`), and two role mailboxes. No real personal address had been
 dropped. The finding is a measurement, not a label.
+
+## D-035 — Four source roles, classified independently
+
+**Decision.** A source is graded separately in each of four roles, and may be
+strong in one and useless in another:
+
+| Role | Produces |
+|---|---|
+| organization source | the company |
+| buyer source | the named person and their authority |
+| **identity-expansion source** | a public web surface belonging to that exact person |
+| contact source | the contact detail itself |
+
+Provenance is kept per edge, not per prospect.
+
+**Why.** Grading a source as one thing lost real value twice. ATS boards were
+called a failure — 13 organizations, 12 buyers, 0 accepted — when they are a
+perfectly good organization source that is merely useless for contacts. The
+statutory imprint was piloted as a contact source, measured 0 of 10, and would
+have been discarded despite being the strongest **buyer** source we have: 22
+named Tier-1 officers from 10 pages, one request each, with legal provenance.
+
+Both are kept, each in the role it earned.
+
+## D-036 — The contact predictor is a person-level *surface*, not self-publication
+
+**Decision.** The system looks for **any public, person-level contact surface**
+associated with a known buyer. It does not assume the person owns or authored it.
+
+**Why this replaces the earlier framing.** After the imprint pilot the working
+theory was "the individual publishes a way to be reached on their own web
+presence". Our own five accepted prospects contradict it — they arrived through
+five *different* surfaces, and two are not the person's own property at all:
+
+| Person | Surface | Whose property? |
+|---|---|---|
+| Jeremy Keith | personal domain `adactio.com` | his |
+| Chris How | free provider, from a personal site | his |
+| Richard Rutter | booking link | his |
+| Jason Fried | sibling company domain `basecamp.com` | a company's |
+| Louise Ash | employer domain `clearleft.com` | her employer's |
+
+Three of five happen to be self-published, which is what made the narrower
+theory look supported. Building around it would have excluded two of the five
+cases the system has actually solved.
+
+**Consequence.** The acquisition graph gains an explicit stage:
+
+```
+organization → buyer → public identity surface → contact → prospect
+```
+
+A buyer may have zero, one or many surfaces. They are ranked, tried cheapest
+first, and the search stops as soon as the evidence is sufficient — the same
+shape as the existing contact waterfall, one level up.
