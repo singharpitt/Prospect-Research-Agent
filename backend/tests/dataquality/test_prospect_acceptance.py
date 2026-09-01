@@ -21,7 +21,7 @@ from app.core.prospect import (
     contact_confidence,
     evaluate,
 )
-from app.models.base import BuyerTier, EmailStatus, OrgStatus, ProspectStatus
+from app.models.base import Contactability, BuyerTier, EmailStatus, OrgStatus, ProspectStatus
 
 
 def now() -> datetime:
@@ -151,9 +151,26 @@ class TestMissingContact:
                 personal_phone=None, organization_phone="+441273123456",
             )
         )
-        assert result.status == ProspectStatus.MISSING_CONTACT
+        # The invariant this test exists for: a switchboard never ships.
+        assert result.status != ProspectStatus.ACCEPTED
+        assert not result.accepted
+        # It is now reported precisely rather than lumped in with buyers about
+        # whom nothing is known — the company is reachable, this person is not.
+        assert result.status == ProspectStatus.COMPANY_CONTACT_ONLY
+        assert result.contactability == Contactability.COMPANY_ONLY
         detail = result.as_reasons()["criteria"]["contact.confidence"]["detail"]
         assert "not this individual" in detail
+
+    def test_a_buyer_with_nothing_at_all_is_still_missing_contact(self):
+        """The other half of the split, so the two cannot collapse again."""
+        result = evaluate(
+            candidate(
+                email_address=None, email_status=None,
+                personal_phone=None, organization_phone=None,
+            )
+        )
+        assert result.status == ProspectStatus.MISSING_CONTACT
+        assert result.contactability == Contactability.NONE
 
     def test_a_switchboard_is_still_recorded_as_reachability_context(self):
         with_switchboard = evaluate(

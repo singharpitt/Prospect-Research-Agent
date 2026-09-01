@@ -109,6 +109,39 @@ class BuyerTier(StrEnum):
     NON_BUYER = "non_buyer"
 
 
+class Contactability(StrEnum):
+    """How, specifically, this person can be reached.
+
+    Deliberately separate from :class:`ProspectStatus`. The status answers
+    "is this shippable"; this answers "by what means", and collapsing the two
+    is what let a company switchboard read as a direct line. Together they give
+    the six reporting states without redefining ``accepted``, which the export,
+    the metrics and the UI all depend on.
+    """
+
+    #: An address belonging to the person, on any domain.
+    PERSON_EMAIL = "person_email"
+    #: A direct line, a booking link, or a personal site — reachable, no email.
+    PERSON_CONTACT = "person_contact"
+    #: A shared mailbox, a switchboard, a postal address. The company, not them.
+    COMPANY_ONLY = "company_only"
+    #: Nothing at all.
+    NONE = "none"
+
+
+class SurfaceKind(StrEnum):
+    """Kinds of public web surface that can belong to a person."""
+
+    PERSONAL_SITE = "personal_site"
+    PROFESSIONAL_PROFILE = "professional_profile"
+    AUTHOR_PAGE = "author_page"
+    SPEAKER_PAGE = "speaker_page"
+    COMPANY_BIO = "company_bio"
+    SIBLING_COMPANY = "sibling_company"
+    BOOKING = "booking"
+    OTHER = "other"
+
+
 class ProspectStatus(StrEnum):
     """Lifecycle of the platform's actual output unit.
 
@@ -118,8 +151,13 @@ class ProspectStatus(StrEnum):
     """
 
     PENDING = "pending"                  # not yet evaluated
-    ACCEPTED = "accepted"                # shippable
-    MISSING_CONTACT = "missing_contact"  # right person, no way to reach them
+    ACCEPTED = "accepted"                # shippable: reachable as a person
+    # Right person, reachable at the organization but not as an individual.
+    # Split out of MISSING_CONTACT, which was reporting a record carrying a
+    # company mailbox, a switchboard number, a postal address and a full role
+    # evidence trail identically to one about which nothing is known.
+    COMPANY_CONTACT_ONLY = "company_contact_only"
+    MISSING_CONTACT = "missing_contact"  # right person, nothing to reach them by
     INSUFFICIENT_EVIDENCE = "insufficient_evidence"  # plausible, not defensible
     REJECTED = "rejected"                # wrong person or wrong organization
     SUPPRESSED = "suppressed"            # do-not-contact

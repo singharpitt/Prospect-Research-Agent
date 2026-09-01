@@ -31,6 +31,7 @@ from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import (
+    Contactability,
     Base,
     BuyerTier,
     ProspectStatus,
@@ -48,6 +49,20 @@ class Prospect(Base, TimestampMixin):
     __tablename__ = "prospects"
 
     id: Mapped[uuid.UUID] = uuid_pk()
+
+    #: By what means this person can be reached. Separate from ``status``:
+    #: the status says whether the record is shippable, this says how they are
+    #: reachable, and keeping them apart is what stops a switchboard number
+    #: reading as a direct line.
+    contactability: Mapped[str] = enum_column(
+        Contactability,
+        default=Contactability.NONE,
+        # A server default is required, not cosmetic: without one this column
+        # cannot be added NOT NULL to a table that already has rows, and the
+        # migration fails on any database with data in it.
+        server_default="'none'",
+        index=True,
+    )
 
     # --- The three things a prospect is made of ---
     person_id: Mapped[uuid.UUID] = mapped_column(

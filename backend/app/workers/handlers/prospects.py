@@ -24,6 +24,7 @@ from app.core.icp import get_profile, size_band
 from app.core.prospect import ProspectInput, evaluate as evaluate_acceptance, refresh_interval
 from app.logging_setup import get_logger
 from app.models.base import (
+    SurfaceKind,
     BuyerTier,
     DomainStatus,
     EmailStatus,
@@ -33,7 +34,8 @@ from app.models.base import (
 from app.models.evidence import Evidence, Source
 from app.models.ops import Job
 from app.models.organization import Domain, Organization
-from app.models.person import Email, Person, SuppressionEntry
+
+from app.models.person import PersonSurface, Email, Person, SuppressionEntry
 from app.models.prospect import Prospect
 from app.workers.registry import handler
 
@@ -101,6 +103,7 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
     prospect.organization_id = organization.id
     prospect.email_id = email.id if email else None
     prospect.status = result.status
+    prospect.contactability = result.contactability
     prospect.acceptance_reasons = result.as_reasons()
     prospect.confidence = result.confidence
     prospect.organization_confidence = result.organization_confidence
@@ -254,6 +257,12 @@ def _gather(session: Session, person: Person, organization: Organization) -> Pro
         personal_phone=person.phone,
         organization_phone=organization.phone,
         booking_url=person.booking_url,
+        # Company-level context, kept in its own fields so that acceptance can
+        # see it without any chance of it being read as a personal contact.
+        organization_email=organization.contact_email,
+        organization_address=organization.headquarters_address,
+        personal_site=_surface_url(session, person, SurfaceKind.PERSONAL_SITE),
+        professional_url=_surface_url(session, person, SurfaceKind.PROFESSIONAL_PROFILE),
         contact_evidence_count=1 if email else 0,
         target_functions=profile.target_functions,
         is_suppressed=suppressed is not None,
@@ -350,3 +359,20 @@ def _sync_organization_status(session: Session, organization_id: uuid.UUID) -> N
         # No accepted prospects any more — step back rather than keeping a
         # status the data no longer supports.
         organization.status = OrgStatus.QUALIFIED if icp_ok else OrgStatus.REJECTED
+
+
+def _surface_url(session: Session, person: Person, kind: SurfaceKind) -> str | None:
+    """The best-supported surface of one kind, or None.
+
+    Ordered by confidence so that an observed surface always outranks an
+    inferred one — a candidate personal domain is not the same claim as a link
+    the employer published, and the stronger claim should be the one acceptance
+    sees.
+    """
+    row = session.execute(
+        select(PersonSurface)
+        .where(PersonSurface.person_id == person.id, PersonSurface.kind == kind)
+        .order_by(PersonSurface.confidence.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return row.url if row else None

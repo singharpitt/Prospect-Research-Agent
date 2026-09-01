@@ -29,6 +29,7 @@ from app.models.base import (
     Base,
     BuyerTier,
     EmailStatus,
+    SurfaceKind,
     Str32,
     Str64,
     Str128,
@@ -80,6 +81,10 @@ class Person(Base, TimestampMixin):
     #: contacted, which for many decision makers is the only channel that
     #: exists at all.
     booking_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    surfaces = relationship(
+        "PersonSurface", back_populates="person", cascade="all, delete-orphan",
+    )
 
     # --- Quality ---
     confidence: Mapped[float] = mapped_column(
@@ -227,4 +232,63 @@ class SuppressionEntry(Base, TimestampMixin):
 
     __table_args__ = (
         UniqueConstraint("entry_type", "value_normalized", name="suppression_unique"),
+    )
+
+
+class PersonSurface(Base, TimestampMixin):
+    """A public web surface that belongs to a specific person.
+
+    A person may have none, one or many — a personal domain, an author page, a
+    conference profile, a bio on a sibling company's site. They are rows rather
+    than columns for that reason, and because each carries its own provenance:
+    the surface that produced a contact and the surface that merely corroborates
+    an identity are different claims and must not share a confidence.
+
+    ``matched_on`` records *why* we believe this surface is this person, which
+    is the safeguard against the failure R3 measured — twenty-four people share
+    the name "Jeff Foster", and a name alone is not an identity.
+    """
+
+    __tablename__ = "person_surfaces"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    person_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("people.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True, index=True,
+    )
+
+    kind: Mapped[str] = enum_column(SurfaceKind, default=SurfaceKind.OTHER, index=True)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    #: Registrable domain, so surfaces can be grouped and deduplicated cheaply.
+    domain: Mapped[str | None] = mapped_column(Str255, nullable=True, index=True)
+    title: Mapped[str | None] = mapped_column(Str255, nullable=True)
+
+    #: observed | inferred. An inferred surface is a candidate, never a fact.
+    state: Mapped[str] = mapped_column(
+        Str32, nullable=False, default="observed", server_default="'observed'", index=True
+    )
+    #: Why this surface is believed to be this person.
+    matched_on: Mapped[str | None] = mapped_column(Str255, nullable=True)
+    confidence: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+
+    #: Where we saw it, so the claim can be checked.
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    collector: Mapped[str | None] = mapped_column(Str64, nullable=True)
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    person = relationship("Person", back_populates="surfaces")
+
+    __table_args__ = (
+        # One row per person per URL: re-observing a surface strengthens it
+        # rather than duplicating it, the same rule the evidence table follows.
+        UniqueConstraint("person_id", "url", name="uq_person_surfaces_person_surface_url"),
+        CheckConstraint("state IN ('observed', 'inferred')", name="surface_state_known"),
+        CheckConstraint(
+            "confidence >= 0 AND confidence <= 1", name="surface_confidence_range"
+        ),
     )

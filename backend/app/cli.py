@@ -259,6 +259,48 @@ def cmd_seed_domains(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_backfill_surfaces(args: argparse.Namespace) -> int:
+    """Mine every stored page for person surfaces. Spends no requests."""
+    from app.core.surfaces import discover_from_stored, store_surfaces
+    from app.models.base import BuyerTier
+    from app.models.organization import Organization
+    from app.models.person import Person, PersonSurface
+
+    with session_scope() as session:
+        buyers = session.execute(
+            select(Person).where(Person.buyer_tier != BuyerTier.NON_BUYER)
+        ).scalars().all()
+
+        added = with_surface = 0
+        rows: list[tuple[str, str, str, str, str]] = []
+        for person in buyers:
+            candidates = discover_from_stored(session, person)
+            if not candidates:
+                continue
+            with_surface += 1
+            added += store_surfaces(session, person, candidates, collector="stored_pages")
+            organization = session.get(Organization, person.organization_id)
+            for candidate in candidates:
+                rows.append((
+                    person.full_name,
+                    organization.canonical_name if organization else "?",
+                    candidate.kind,
+                    candidate.domain,
+                    candidate.matched_on,
+                ))
+        session.commit()
+
+        total = session.execute(select(func.count(PersonSurface.id))).scalar_one()
+        print(f"{len(buyers)} buyers examined, 0 network requests")
+        print(f"{with_surface} have at least one surface; {added} new row(s); {total} stored\n")
+        if args.detail and rows:
+            print(f"{'PERSON':<24}{'ORG':<15}{'KIND':<22}{'DOMAIN':<28}WHY")
+            print("-" * 122)
+            for name, org, kind, domain, why in rows:
+                print(f"{name[:23]:<24}{org[:14]:<15}{kind:<22}{domain[:27]:<28}{why[:44]}")
+    return 0
+
+
 def cmd_contact_gaps(args: argparse.Namespace) -> int:
     """Explain why each qualified buyer is unreachable."""
     from app.core.contact_diagnostics import diagnose_all, gap_distribution
@@ -373,6 +415,13 @@ def main(argv: list[str] | None = None) -> int:
     gaps.add_argument("--all", action="store_true", help="include reachable buyers")
     gaps.add_argument("--detail", action="store_true", help="list every buyer")
     gaps.set_defaults(func=cmd_contact_gaps)
+
+    surfaces = sub.add_parser(
+        "backfill-surfaces",
+        help="mine stored pages for public person surfaces (no network)",
+    )
+    surfaces.add_argument("--detail", action="store_true", help="list every surface found")
+    surfaces.set_defaults(func=cmd_backfill_surfaces)
 
     backup = sub.add_parser("backup", help="back up the database and evidence store")
     backup.add_argument("--database-only", action="store_true")

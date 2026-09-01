@@ -85,6 +85,19 @@ class Organization(Base, TimestampMixin):
     headquarters_address: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # --- ICP / prioritisation (EDR-005, EDR-007) ---
+    #: Per-attribute provenance for the ICP inputs, keyed by attribute name:
+    #: ``{"country_code": {"value": "DE", "source": "cctld",
+    #:   "state": "inferred", "confidence": 0.8, "observed_at": "..."}}``.
+    #:
+    #: The evidence graph remains the record of every observation; this is the
+    #: resolved answer denormalised beside the value it explains, so that a
+    #: reader of ``country_code`` can always see whether it was observed or
+    #: inferred without a second query. An ICP gate acting on an inferred value
+    #: as though it were observed is exactly the failure this prevents.
+    attribute_provenance: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="'{}'::jsonb"
+    )
+
     icp_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
     icp_profile_key: Mapped[str | None] = mapped_column(Str64, nullable=True)
     icp_evaluated_at: Mapped[datetime | None] = mapped_column(

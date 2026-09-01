@@ -30,7 +30,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.models.base import BuyerTier, EmailStatus, OrgStatus, ProspectStatus
+from app.models.base import (
+    BuyerTier,
+    Contactability,
+    EmailStatus,
+    OrgStatus,
+    ProspectStatus,
+)
 
 # --- Thresholds -----------------------------------------------------------
 # An accepted prospect is one an operator can act on without checking it first,
@@ -86,6 +92,9 @@ class Criterion:
 @dataclass
 class AcceptanceResult:
     status: ProspectStatus
+    #: How this person is reachable. Independent of ``status`` on purpose: the
+    #: status says whether the record ships, this says by what means.
+    contactability: Contactability
     confidence: float
     organization_confidence: float
     identity_confidence: float
@@ -97,6 +106,20 @@ class AcceptanceResult:
     @property
     def accepted(self) -> bool:
         return self.status == ProspectStatus.ACCEPTED
+
+    @property
+    def reporting_state(self) -> str:
+        """The six-state view, without redefining ``accepted``.
+
+        ``accepted`` stays exactly what it was — the export, the metrics and
+        the UI all depend on it — and the finer grain is derived rather than
+        substituted.
+        """
+        if self.status != ProspectStatus.ACCEPTED:
+            return str(self.status)
+        if self.contactability == Contactability.PERSON_EMAIL:
+            return "accepted_with_person_email"
+        return "accepted_with_person_contact"
 
     @property
     def blocking_failures(self) -> list[Criterion]:
@@ -158,6 +181,14 @@ class ProspectInput:
     #: A scheduling link this person published.
     booking_url: str | None = None
     contact_evidence_count: int = 0
+    #: The company's own mailbox. Never this person's, and kept in a separate
+    #: field so it cannot be read as one by accident.
+    organization_email: str | None = None
+    organization_address: str | None = None
+    #: Public surfaces belonging to this person — a personal site, an author
+    #: page, a profile. A way to learn about them, and sometimes to reach them.
+    personal_site: str | None = None
+    professional_url: str | None = None
 
     # ICP context
     target_functions: list[str] = field(default_factory=list)
@@ -453,8 +484,11 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
         )
     )
 
+    reach = contactability(candidate)
+
     status = _decide(
         org_ok=org_ok,
+        company_reachable=reach == Contactability.COMPANY_ONLY,
         icp_passed=candidate.icp_passed,
         has_verified_domain=candidate.has_verified_domain,
         is_buyer=is_buyer,
@@ -470,6 +504,7 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
 
     return AcceptanceResult(
         status=status,
+        contactability=reach,
         confidence=overall,
         organization_confidence=round(organization_confidence, 4),
         identity_confidence=round(identity_confidence, 4),
@@ -478,6 +513,30 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
         buyer_relevance=round(relevance, 4),
         criteria=criteria,
     )
+
+
+def contactability(prospect: ProspectInput) -> Contactability:
+    """By what means, specifically, this person can be reached.
+
+    Answered independently of whether the record is shippable, because the two
+    questions have different answers and merging them is what allowed a
+    switchboard number to stand in for a direct line.
+
+    The order is strictly person-first. A company mailbox is only ever reported
+    once every person-level route has been ruled out, and it is never promoted
+    into one.
+    """
+    if prospect.email_address and prospect.email_status != EmailStatus.ROLE_ACCOUNT:
+        return Contactability.PERSON_EMAIL
+    if prospect.personal_phone or prospect.booking_url or prospect.personal_site:
+        return Contactability.PERSON_CONTACT
+    if (
+        prospect.organization_email
+        or prospect.organization_phone
+        or prospect.organization_address
+    ):
+        return Contactability.COMPANY_ONLY
+    return Contactability.NONE
 
 
 def _decide(**f: Any) -> ProspectStatus:
@@ -497,9 +556,18 @@ def _decide(**f: Any) -> ProspectStatus:
     if not f["icp_passed"] or not f["has_verified_domain"]:
         return ProspectStatus.INSUFFICIENT_EVIDENCE
 
-    # Right person, cannot reach them. A closeable gap.
+    # Right person, not reachable as an individual. Two very different
+    # situations were previously reported as one: a record carrying a company
+    # mailbox, a switchboard, a postal address and a full role evidence trail
+    # was indistinguishable from one about which nothing at all is known.
+    # Splitting them changes only the *reporting* of records that fail
+    # reachability — nothing is promoted into acceptance by this.
     if not f["reachable"]:
-        return ProspectStatus.MISSING_CONTACT
+        return (
+            ProspectStatus.COMPANY_CONTACT_ONLY
+            if f["company_reachable"]
+            else ProspectStatus.MISSING_CONTACT
+        )
 
     if (
         f["organization_confidence"] < MIN_ORGANIZATION_CONFIDENCE
@@ -510,7 +578,11 @@ def _decide(**f: Any) -> ProspectStatus:
         return ProspectStatus.INSUFFICIENT_EVIDENCE
 
     if f["contact_score"] < MIN_CONTACT_CONFIDENCE:
-        return ProspectStatus.MISSING_CONTACT
+        return (
+            ProspectStatus.COMPANY_CONTACT_ONLY
+            if f["company_reachable"]
+            else ProspectStatus.MISSING_CONTACT
+        )
 
     if f["overall"] < MIN_OVERALL_CONFIDENCE:
         return ProspectStatus.INSUFFICIENT_EVIDENCE
