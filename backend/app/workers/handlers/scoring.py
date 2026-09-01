@@ -13,6 +13,8 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core import evidence as evidence_store
+from app.core.geography import infer_country, phone_country
 from app.core.icp import get_profile, score_organization
 from app.jobq import enqueue
 from app.logging_setup import get_logger
@@ -40,6 +42,12 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
         return {"skipped": "organization no longer exists"}
     if organization.status == OrgStatus.MERGED:
         return {"skipped": "organization was merged"}
+
+    # Fill the country *before* scoring, not after. The ICP is explicitly
+    # geography-scoped and country coverage was zero across every organization,
+    # so the gate was running on a field it did not have. Every signal used
+    # here is already on disk, so this costs no request and no source load.
+    inferred = _infer_missing_country(session, organization)
 
     profile = get_profile(job.payload.get("profile_key") or "global_default")
     result = score_organization(session, organization, profile)
@@ -88,7 +96,77 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
         "tier": result.tier,
         "passed": result.passed,
         "status": str(organization.status),
+        "country_inferred": inferred,
     }
+
+
+COLLECTOR = "country_inference"
+COLLECTOR_VERSION = "1"
+
+
+def _infer_missing_country(session: Session, organization: Organization) -> str | None:
+    """Derive the country from data we already hold, or leave it unknown.
+
+    Only fills a gap: an observed country is never overwritten by an inference.
+    The signal that produced it is recorded as evidence with its own
+    confidence, because "the postal address says Germany" and "the phone number
+    is a German line" are different strengths of claim and the operator has to
+    be able to tell which one they are looking at.
+    """
+    if organization.country_code:
+        return None
+
+    guess = infer_country(
+        address=organization.headquarters_address,
+        domain=organization.primary_domain,
+        phone=organization.phone,
+    )
+    if guess is None:
+        # The dialling code is recorded as an observation but does not set the
+        # field. It was wrong three times in nine on this corpus, and the
+        # evidence graph is the right place for a signal that is worth keeping
+        # and not worth acting on alone — if a stronger source later agrees,
+        # resolution has it; if nothing does, the country stays honestly unknown.
+        weak = phone_country(organization.phone)
+        if weak:
+            evidence_store.record(
+                session,
+                subject_type="organization",
+                subject_id=organization.id,
+                organization_id=organization.id,
+                attribute="organization.country_code",
+                value=weak,
+                source_id=None,
+                collector=COLLECTOR,
+                collector_version=COLLECTOR_VERSION,
+                confidence=0.35,
+                context_snippet=(
+                    f"{organization.phone} is registered in {weak}; a dialling "
+                    f"code says where a line is, not where the company is"
+                ),
+            )
+        return None
+
+    organization.country_code = guess.country
+    evidence_store.record(
+        session,
+        subject_type="organization",
+        subject_id=organization.id,
+        organization_id=organization.id,
+        attribute="organization.country_code",
+        value=guess.country,
+        source_id=None,
+        collector=COLLECTOR,
+        collector_version=COLLECTOR_VERSION,
+        confidence=guess.confidence,
+        context_snippet=guess.detail,
+    )
+    log.info(
+        "country.inferred",
+        organization_id=str(organization.id),
+        country=guess.country, signal=guess.source, detail=guess.detail,
+    )
+    return guess.country
 
 
 def _priority(icp_score: float, organization: Organization) -> float:

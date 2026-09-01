@@ -18,6 +18,8 @@ structural cost.
 
 from __future__ import annotations
 
+import re
+
 from app.core.normalize import normalize_country_code, strip_accents
 
 # Two-letter subdivision codes that collide with ISO-3166 country codes.
@@ -151,3 +153,143 @@ def country_from_location(label: str | None) -> str | None:
         return None
 
     return normalize_country_code(tail)
+
+
+# ---------------------------------------------------------------------------
+# Inferring a country from signals we already hold
+# ---------------------------------------------------------------------------
+
+#: ccTLDs that are used generically rather than nationally. A .io domain says
+#: nothing about the British Indian Ocean Territory, and treating it as a
+#: country signal would put companies in the wrong hemisphere.
+GENERIC_CCTLDS: frozenset[str] = frozenset(
+    {
+        "io", "ai", "co", "tv", "me", "cc", "ly", "fm", "gg", "sh", "to",
+        "is", "st", "im", "am", "ws", "nu", "mu", "vc", "cx", "gs", "la",
+    }
+)
+
+
+class CountryInference:
+    """A country, where it came from, and how much to trust it.
+
+    The source is kept because these signals are not equally good and the
+    difference matters downstream: a postal address states a country, while a
+    phone number only says where a line is registered — a US company with a
+    London sales number is an ordinary thing, not an anomaly.
+    """
+
+    __slots__ = ("country", "source", "confidence", "detail")
+
+    def __init__(self, country: str, source: str, confidence: float, detail: str):
+        self.country = country
+        self.source = source
+        self.confidence = confidence
+        self.detail = detail
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"CountryInference({self.country!r}, {self.source!r}, {self.confidence})"
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            isinstance(other, CountryInference)
+            and (self.country, self.source) == (other.country, other.source)
+        )
+
+
+#: A UK postcode outward code is distinctive enough to identify the country on
+#: its own, which matters because scraped addresses arrive without separators
+#: ("Moor Place1 Fore St AveLondon EC2Y") and the comma-splitting reader cannot
+#: see the city inside them.
+_UK_POSTCODE = re.compile(
+    r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d?[A-Z]{0,2}\b(?=\s|$|,)", re.IGNORECASE
+)
+
+
+def _country_from_dense_address(address: str) -> tuple[str, str] | None:
+    """Read a country out of an address that has lost its separators.
+
+    Scraped addresses routinely arrive with the newlines stripped and no commas
+    — "diva-e NEXT GmbH (Berlin)Heidestraße" — so the comma-splitting reader
+    finds no recognisable part and the caller falls through to a weaker signal.
+    That is how a Berlin agency was recorded as Bulgarian and a company with a
+    London office as Finnish.
+    """
+    # Stripping newlines out of a multi-line address glues the lines together
+    # ("Fore St Ave" + "London" -> "AveLondon"), and a word-boundary match
+    # cannot see the city inside that. Re-inserting a space at each
+    # lower-to-upper transition undoes exactly that damage.
+    flat = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", strip_accents(address))
+    # A city name anywhere in the string, matched on word boundaries so that a
+    # street called "Berliner Allee" does not resolve as the city of Berlin.
+    for city, country in CITY_COUNTRY.items():
+        if len(city) < 4:
+            continue
+        if re.search(rf"\b{re.escape(city)}\b", flat, re.IGNORECASE):
+            return country, f"address contains the city {city.title()}"
+    return None
+
+
+def infer_country(
+    *,
+    address: str | None = None,
+    domain: str | None = None,
+    phone: str | None = None,
+) -> CountryInference | None:
+    """Best available country from data already on disk. No network.
+
+    Ordered by how directly the signal states a country, not by how often it is
+    present. Returns ``None`` rather than guessing, on the same principle as
+    :func:`country_from_location`: an unknown country is a gap that can be
+    filled later, a wrong one silently mis-scores the organization for good.
+
+    **A phone number is never sufficient on its own.** Measured against the
+    live corpus it was wrong three times in nine — a German agency published a
+    Bulgarian mobile, a Swiss company a Finnish number, and a Cambridge company
+    its Austin office line. A dialling code says where a line is registered,
+    which is not where the company is, so it is accepted only when a second
+    signal already agrees with it.
+    """
+    # 1. A postal address names the country outright. Nothing beats it.
+    if address:
+        resolved = country_from_location(address)
+        if resolved:
+            return CountryInference(
+                resolved, "address", 0.9, f"postal address resolves to {resolved}"
+            )
+        dense = _country_from_dense_address(address)
+        if dense:
+            return CountryInference(dense[0], "address", 0.85, dense[1])
+
+    # 2. A national ccTLD is a deliberate choice by the company.
+    if domain:
+        tld = domain.rsplit(".", 1)[-1].lower()
+        if len(tld) == 2 and tld not in GENERIC_CCTLDS:
+            code = normalize_country_code(tld)
+            if code:
+                return CountryInference(
+                    code, "cctld", 0.8, f".{tld} is a national top-level domain"
+                )
+
+    # 3. A phone number is corroboration, not evidence. Returning it alone was
+    #    measurably wrong a third of the time, so there is nothing left to
+    #    return: an unknown country is a gap, a wrong one is a silent defect.
+    return None
+
+
+def phone_country(phone: str | None) -> str | None:
+    """The region a number is registered in, for corroborating another signal.
+
+    Deliberately not part of :func:`infer_country`. It is exposed separately so
+    that a caller has to decide consciously to use a weak signal, rather than
+    receiving one that looks like the strong ones.
+    """
+    if not phone:
+        return None
+    try:
+        import phonenumbers
+
+        region = phonenumbers.region_code_for_number(phonenumbers.parse(phone, None))
+    except Exception:  # noqa: BLE001 - a malformed stored number is not fatal
+        return None
+    return region if region and region != "ZZ" else None
