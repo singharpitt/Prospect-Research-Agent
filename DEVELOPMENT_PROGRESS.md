@@ -68,3 +68,25 @@ defect — passing tests alone is not verification (spec §34).
 | Independent (Opus) review gate | Required before Production V1 can be declared |
 
 **Decisions taken:** D-001…D-017 (see `DECISIONS.md`).
+
+## 2026-09-03 — prospect completeness (zero network requests)
+
+The whole of this phase spent **no network requests**. Everything was recovered
+from pages already on disk.
+
+**Reporting.** `missing_contact` was one bucket of sixty. It is now fifty-six
+`company_contact_only` and four genuinely empty, with `contactability` tracked
+as its own axis. `accepted` was six before and is six after.
+
+**Fields recovered.** Country 2 → 20 organizations. The `locations` table, empty
+since the initial schema, now holds eleven rows with city and postcode parsed
+from addresses that had been sitting in a free-text column. Descriptions on 37
+organizations. Three person surfaces, all correctly attributed.
+
+**Fields deliberately not built.** Company size and industry, both measured and
+both rejected — see D-038.
+
+**Surfaced.** `/api/coverage` and `python -m app.cli coverage` report per-field
+populated/observed/inferred/stale. The Prospects table now carries person and
+company contact points in separate columns, with filters for contactability,
+missing fields and staleness. The dashboard shows coverage beside the funnel.

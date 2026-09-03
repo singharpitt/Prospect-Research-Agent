@@ -784,3 +784,68 @@ organization → buyer → public identity surface → contact → prospect
 A buyer may have zero, one or many surfaces. They are ranked, tried cheapest
 first, and the search stops as soon as the evidence is sufficient — the same
 shape as the existing contact waterfall, one level up.
+
+## D-037 — Completeness, contactability and confidence are three answers
+
+**Decision.** A prospect carries three independent readings, and no view of the
+system may reduce them to one:
+
+| Question | Answer |
+|---|---|
+| How much do we know? | field coverage |
+| How directly can we reach *this person*? | `contactability` |
+| How well supported is each field? | per-field state and confidence |
+
+**Why.** The platform reported "does this buyer have a contact?" and a single
+number hid everything. A buyer with a company mailbox, a switchboard, a postal
+address and a full role evidence trail scored identically to one about whom
+nothing is known — sixty records collapsed into one bucket, of which fifty-six
+were materially useful and four were empty.
+
+**Consequence.** `Contactability` is a column on the prospect, separate from
+`status`, and `ProspectStatus.COMPANY_CONTACT_ONLY` splits the old
+`missing_contact`. `accepted` is untouched: it stood at six before the split and
+six after, because the split only divides records that already failed
+reachability. The six-state reporting view is *derived* from the two axes rather
+than replacing `accepted`, which the export, the metrics and the UI depend on.
+
+## D-038 — Measure a field before building an extractor for it
+
+**Decision.** Before writing an extractor, measure what the target field can
+actually yield from stored evidence. Two candidates were killed this way.
+
+**Company size from page text** matched 7% of organizations and *every match was
+wrong*: "30,000+ employees" was Staffbase's customer count and "200,000 people"
+was Redgate's user base. A confident wrong headcount is worse than an empty
+field, because the ICP is size-scoped and the error is invisible.
+
+**Industry from meta tags** is present on 89% of organizations and is marketing
+copy, not a classification — "Try Jimdo, the all-in-one small business solution"
+is a description. It is stored as `description`, which is what it is, and
+`industry` stays empty until something actually classifies.
+
+**Why this is a decision and not a note.** Both would have looked like progress:
+coverage numbers would have risen, the dashboard would have filled in, and the
+data would have been wrong in a way nothing downstream could detect.
+
+## D-039 — Identity requires a full name and a reason
+
+**Decision.** A public web surface is attributed to a person only when the
+attribution can state *why*, recorded in `matched_on`. Proximity counts only on
+the employer's own page about that person, or when the domain itself carries the
+name. A surname alone is never a search term.
+
+**Why.** The first backfill produced ninety-nine surfaces and most were false.
+Chris How's surname is an ordinary English word, so matching it
+case-insensitively hit every "how" on a links page and attached twenty-one
+domains to him — including Jeremy Keith's `adactio.com` and Richard Rutter's
+`clagnut.com`. Attaching a real person's website to a different real person
+produces a record that looks complete, exports cleanly, and is wrong.
+
+After the fix: three surfaces, no false attributions.
+
+**A second defect, in the opposite direction.** Tightening precision exposed
+that documents were read largest-first, so Jeremy Keith's bio — the one page
+linking `adactio.com` — never made the top twelve of Clearleft's thirty-one
+stored pages, and the strongest surface in the corpus was invisible. Person
+pages are read first.

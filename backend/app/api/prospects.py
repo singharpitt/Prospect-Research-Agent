@@ -8,6 +8,7 @@ is the output.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -58,6 +59,9 @@ def _apply_filters(
     min_confidence: float | None,
     min_icp: float | None,
     has_email: bool | None,
+    contactability: list[str] | None = None,
+    missing: list[str] | None = None,
+    stale: bool | None = None,
 ) -> Select:
     if q:
         pattern = f"%{q.strip()}%"
@@ -90,6 +94,37 @@ def _apply_filters(
         stmt = stmt.where(Prospect.confidence >= min_confidence)
     if min_icp is not None:
         stmt = stmt.where(Prospect.icp_score >= min_icp)
+    if contactability:
+        stmt = stmt.where(Prospect.contactability.in_(contactability))
+    if missing:
+        # Filtering *for absence* is how an operator finds work: "which
+        # prospects still need a country" is a task list, not a complaint.
+        gaps = {
+            "country": Prospect.country_code,
+            "city": Prospect.city,
+            "industry": Prospect.industry,
+            "size": Prospect.size_band,
+            "person_email": Prospect.email_address,
+            "company_email": Prospect.company_email,
+            "phone": Prospect.phone,
+            "professional_url": Prospect.professional_url,
+        }
+        for name in missing:
+            column = gaps.get(name)
+            if column is None:
+                continue
+            if name == "size":
+                # The band is a string, and "unknown" is a value the scorer
+                # writes deliberately rather than a gap it left. For an operator
+                # looking for work, both mean the same thing.
+                stmt = stmt.where(or_(column.is_(None), column == "unknown"))
+            else:
+                stmt = stmt.where(column.is_(None))
+    if stale is True:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=180)
+        stmt = stmt.where(
+            or_(Prospect.last_evaluated_at.is_(None), Prospect.last_evaluated_at < cutoff)
+        )
     if has_email is True:
         stmt = stmt.where(Prospect.email_address.isnot(None))
     elif has_email is False:
@@ -113,6 +148,9 @@ def list_prospects(
     min_confidence: float | None = Query(None, ge=0, le=1),
     min_icp: float | None = Query(None, ge=0, le=100),
     has_email: bool | None = Query(None),
+    contactability: list[str] | None = Query(None),
+    missing: list[str] | None = Query(None, description="fields that must be absent"),
+    stale: bool | None = Query(None),
     sort: str = Query("confidence"),
     order: Literal["asc", "desc"] = Query("desc"),
 ) -> ProspectListResponse:
@@ -123,6 +161,7 @@ def list_prospects(
         q=q, status=status, country=country, buyer_tier=buyer_tier, function=function,
         email_status=email_status, acquisition=acquisition, size_band=size_band,
         source=source, min_confidence=min_confidence, min_icp=min_icp, has_email=has_email,
+        contactability=contactability, missing=missing, stale=stale,
     )
 
     total = db.execute(

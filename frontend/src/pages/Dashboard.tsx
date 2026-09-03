@@ -9,7 +9,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
-import { api, type DashboardStats } from "../lib/api";
+import { api, type CoverageReport, type DashboardStats } from "../lib/api";
 import { bytes, duration, num, percent } from "../lib/format";
 import { ErrorBox, Loading, Section, Stat } from "../components/primitives";
 
@@ -157,6 +157,13 @@ export default function Dashboard() {
             </div>
           </Section>
 
+          <Section title="Prospect field coverage">
+            {/* Completeness and contactability are different questions and are
+                shown as such. A record can be rich and unreachable, or
+                reachable and thin, and one number would hide both. */}
+            <CoveragePanel />
+          </Section>
+
           <Section title="Funnel">
             {/* The chain the product is actually judged on. Organizations are
                 an input; the last row is the output, and the percentages
@@ -215,6 +222,67 @@ export default function Dashboard() {
             </div>
           </Section>
         </div>
+      </div>
+    </>
+  );
+}
+
+
+function CoveragePanel() {
+  const coverage = useQuery({
+    queryKey: ["coverage"],
+    queryFn: () => api.get<CoverageReport>("/api/coverage"),
+  });
+
+  if (coverage.isLoading) return <div className="muted small">Measuring…</div>;
+  const report = coverage.data;
+  if (!report || report.total_buyers === 0) {
+    return <div className="muted small">No buyers yet.</div>;
+  }
+
+  return (
+    <>
+      <div className="coverage-split">
+        <Stat
+          label="Direct person contact"
+          value={`${report.direct_person_contact_pct}%`}
+          sub="reachable as an individual"
+        />
+        <Stat
+          label="Company contact only"
+          value={`${report.company_contact_only_pct}%`}
+          sub="reachable at the organization"
+          alert={report.company_contact_only_pct > 50}
+        />
+        <Stat
+          label="No contact"
+          value={`${report.no_contact_pct}%`}
+          sub="nothing found yet"
+        />
+      </div>
+
+      <div className="coverage-grid">
+        {report.fields.map((f) => (
+          <div className="coverage-row" key={f.field}>
+            <span className="cov-name" title={
+              f.inferred > 0
+                ? `${f.observed} observed, ${f.inferred} inferred`
+                : `${f.observed} observed`
+            }>
+              {f.field.replace(/_/g, " ")}
+            </span>
+            <span className="cov-n">{f.populated}/{report.total_buyers}</span>
+            <span className="cov-bar">
+              <i
+                className={
+                  f.coverage_pct === 0 ? "is-empty" : f.coverage_pct < 25 ? "is-low" : ""
+                }
+                style={{ width: `${Math.max(f.coverage_pct, f.coverage_pct > 0 ? 2 : 0)}%` }}
+              />
+            </span>
+            <span className="cov-pct">{f.coverage_pct}%</span>
+          </div>
+        ))}
       </div>
     </>
   );

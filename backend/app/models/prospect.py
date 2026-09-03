@@ -37,6 +37,7 @@ from app.models.base import (
     ProspectStatus,
     Str32,
     Str64,
+    Str128,
     Str255,
     Str512,
     TimestampMixin,
@@ -111,6 +112,16 @@ class Prospect(Base, TimestampMixin):
     company_name: Mapped[str] = mapped_column(Str512, nullable=False)
     domain: Mapped[str | None] = mapped_column(Str255, nullable=True, index=True)
     country_code: Mapped[str | None] = mapped_column(String(2), nullable=True, index=True)
+    city: Mapped[str | None] = mapped_column(Str128, nullable=True)
+    industry: Mapped[str | None] = mapped_column(Str128, nullable=True)
+    #: The organization's own contact points, denormalised beside the person's
+    #: so the table can show both without ever merging them. A reader has to be
+    #: able to see at a glance which of the two they are looking at.
+    company_email: Mapped[str | None] = mapped_column(Str255, nullable=True)
+    company_phone: Mapped[str | None] = mapped_column(Str64, nullable=True)
+    #: Public surfaces belonging to the person.
+    professional_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    personal_site: Mapped[str | None] = mapped_column(Text, nullable=True)
     email_address: Mapped[str | None] = mapped_column(Str255, nullable=True)
     email_status: Mapped[str | None] = mapped_column(Str32, nullable=True, index=True)
     email_acquisition: Mapped[str | None] = mapped_column(Str32, nullable=True)

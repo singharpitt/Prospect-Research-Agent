@@ -200,7 +200,16 @@ export interface ProspectSummary {
   company_name: string;
   domain: string | null;
   country_code: string | null;
+  city: string | null;
+  industry: string | null;
   size_band: string | null;
+  /** The organization's contact points. Never the person's. */
+  company_email: string | null;
+  company_phone: string | null;
+  professional_url: string | null;
+  personal_site: string | null;
+  /** person_email | person_contact | company_only | none */
+  contactability: string;
   email_address: string | null;
   email_status: string | null;
   /** How the address was obtained — separate from whether it validates. */
@@ -330,6 +339,28 @@ export interface DashboardStats {
   hosts_in_cooldown: number;
   hosts_banned: number;
   queue: QueueStat[];
+}
+
+export interface FieldCoverage {
+  field: string;
+  populated: number;
+  missing: number;
+  coverage_pct: number;
+  observed: number;
+  inferred: number;
+  stale: number;
+  source_count: number;
+  mean_confidence: number;
+}
+
+export interface CoverageReport {
+  total_buyers: number;
+  fields: FieldCoverage[];
+  contactability: Record<string, number>;
+  prospect_status: Record<string, number>;
+  direct_person_contact_pct: number;
+  company_contact_only_pct: number;
+  no_contact_pct: number;
 }
 
 export interface ContactQueueItem {

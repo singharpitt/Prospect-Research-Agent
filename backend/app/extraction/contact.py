@@ -301,6 +301,34 @@ _POSTAL_RE = re.compile(
 )
 
 
+#: Words that appear in marketing prose and never in a postal address. The
+#: structured path trusted whatever sat inside an <address> element or an
+#: itemprop, and one site's press headline — "Airbnb announces the Airbnb 2022
+#: Summer Release: The biggest..." — was stored as a headquarters address,
+#: whose "2022" then read as a postcode and "Summer Release" as a city.
+_PROSE_MARKERS = re.compile(
+    r"(announc|introduc|discover|learn more|read more|sign up|subscribe|"
+    r"cookie|privacy polic|terms of|all rights reserved|©|\bblog\b|"
+    r"\bwe(?:'re| are)\b|\bour \w+ (?:is|are)\b)",
+    re.IGNORECASE,
+)
+
+
+def _reads_like_an_address(text: str) -> bool:
+    """Is this a postal address rather than a sentence about the company?
+
+    Requires a positive signal — a known city or something postcode-shaped —
+    and the absence of prose. Both halves are needed: a press release can carry
+    a four-digit year that looks like a postcode, and a real address can be as
+    terse as a street and a town.
+    """
+    if _PROSE_MARKERS.search(text):
+        return False
+    lowered = text.lower()
+    has_city = any(city in lowered for city in CITY_COUNTRY)
+    return bool(has_city or _POSTAL_RE.search(text))
+
+
 def _extract_addresses(tree: HTMLParser) -> list[str]:
     """Collect address-shaped blocks.
 
@@ -312,7 +340,7 @@ def _extract_addresses(tree: HTMLParser) -> list[str]:
 
     for node in tree.css('address, [itemtype*="PostalAddress"], [itemprop="address"]'):
         text = _clean(node.text(deep=True, separator=" "))
-        if 10 < len(text) < 300:
+        if 10 < len(text) < 300 and _reads_like_an_address(text):
             found.append(text)
 
     if found:

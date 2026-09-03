@@ -116,3 +116,21 @@ original query had no index support at all, and real data is selective.
 | M1 Discovery | ⬜ | — | — | ⬜ |
 | M2 Buyers | ⬜ | — | — | ⬜ |
 | M3 Operations | ⬜ | — | — | ⬜ |
+
+## 2026-09-03 — prospect completeness
+
+**1016 passing, 0 failing.** New coverage:
+
+| Area | File | What it protects |
+|---|---|---|
+| Country inference | `tests/unit/test_country_inference.py` | E.164, ccTLD and address signals; the phone signal is measured wrong 3-in-9 and must never set the field alone |
+| Organization enrichment | `tests/unit/test_org_enrichment.py` | City from stripped addresses; country-aware postcode length; a press headline is not a place; a description is never an industry |
+| Person surfaces | `tests/dataquality/test_surfaces.py` | A surname is not a search term; person-page vs proximity; every surface states why; prose is not an address |
+| Field coverage | `tests/integration/test_coverage.py` | Completeness, contactability and confidence stay separate; a role mailbox on a person row is still not a person email |
+| Contact queue | `tests/integration/test_contact_queue.py` | The work queue, and that a company mailbox never appears as the person's |
+| Acceptance | `tests/dataquality/test_prospect_acceptance.py` | `company_contact_only` vs `missing_contact`, and that neither is ever `accepted` |
+
+**Regressions caught by the database rather than by tests:** the prospect
+reachability CHECK constraint rejected an accepted prospect whose email foreign
+key was null, which is the invariant working — a denormalised string copy is not
+a contact.

@@ -164,6 +164,21 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
 # --- Sources --------------------------------------------------------------
 
 
+@router.get("/coverage")
+def field_coverage(
+    db: Session = Depends(get_db), _: None = Depends(require_token)
+) -> dict:
+    """Per-field coverage across the buyer corpus.
+
+    Deliberately not reduced to a single "has contact" number: completeness,
+    contactability and confidence are three different questions and the whole
+    point of this endpoint is that they are reported separately.
+    """
+    from app.core.coverage import compute_coverage
+
+    return compute_coverage(db).as_dict()
+
+
 @router.get("/sources", response_model=list[SourceOut])
 def list_sources(db: Session = Depends(get_db)) -> list[SourceOut]:
     """Measured per-source performance (spec §14), not configured intent."""

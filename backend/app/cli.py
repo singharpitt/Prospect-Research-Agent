@@ -259,6 +259,29 @@ def cmd_seed_domains(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_coverage(args: argparse.Namespace) -> int:
+    """Print field coverage over the buyer corpus."""
+    from app.core.coverage import compute_coverage
+
+    with session_scope() as session:
+        report = compute_coverage(session).as_dict()
+
+    total = report["total_buyers"]
+    print(f"{total} buyers\n")
+    print(f"  direct person contact {report['direct_person_contact_pct']}%"
+          f"  |  company contact only {report['company_contact_only_pct']}%"
+          f"  |  no contact {report['no_contact_pct']}%\n")
+    print(f"  {'FIELD':<18}{'HAVE':>8}  {'COVERAGE':<24}{'OBS':>5}{'INF':>5}{'STALE':>6}")
+    print("  " + "-" * 68)
+    for entry in report["fields"]:
+        bar = "\u2588" * int(22 * entry["coverage_pct"] / 100)
+        print(f"  {entry['field']:<18}{entry['populated']:>4}/{total:<4}"
+              f"{bar:<24}{entry['observed']:>5}{entry['inferred']:>5}{entry['stale']:>6}")
+    print("\n  contactability:", report["contactability"])
+    print("  prospect status:", report["prospect_status"])
+    return 0
+
+
 def cmd_backfill_surfaces(args: argparse.Namespace) -> int:
     """Mine every stored page for person surfaces. Spends no requests."""
     from app.core.surfaces import discover_from_stored, store_surfaces
@@ -415,6 +438,9 @@ def main(argv: list[str] | None = None) -> int:
     gaps.add_argument("--all", action="store_true", help="include reachable buyers")
     gaps.add_argument("--detail", action="store_true", help="list every buyer")
     gaps.set_defaults(func=cmd_contact_gaps)
+
+    cov = sub.add_parser("coverage", help="field-level coverage over the buyer corpus")
+    cov.set_defaults(func=cmd_coverage)
 
     surfaces = sub.add_parser(
         "backfill-surfaces",

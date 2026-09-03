@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import evidence as evidence_store
@@ -48,6 +49,7 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
     # so the gate was running on a field it did not have. Every signal used
     # here is already on disk, so this costs no request and no source load.
     inferred = _infer_missing_country(session, organization)
+    recovered = _recover_fields_from_stored(session, organization)
 
     profile = get_profile(job.payload.get("profile_key") or "global_default")
     result = score_organization(session, organization, profile)
@@ -97,7 +99,94 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
         "passed": result.passed,
         "status": str(organization.status),
         "country_inferred": inferred,
+        "fields_recovered": recovered,
     }
+
+
+def _remember(organization: Organization, attribute: str, field) -> None:
+    """Record where a value came from, beside the value itself.
+
+    The evidence graph keeps every observation; this keeps the resolved answer
+    next to the column it explains, so nothing reads ``city`` without being able
+    to see whether it was observed or inferred and how strongly.
+    """
+    provenance = dict(organization.attribute_provenance or {})
+    provenance[attribute] = field.as_provenance()
+    organization.attribute_provenance = provenance
+
+
+def _recover_fields_from_stored(session: Session, organization: Organization) -> list[str]:
+    """Fill empty organization fields from pages already fetched. No network."""
+    from app.core.evidence_store import read_document
+    from app.core.org_enrichment import (
+        city_from_address,
+        description_from_page,
+        postal_code_from_address,
+    )
+    from app.models.organization import Location
+    from app.models.evidence import RawDocument
+
+    recovered: list[str] = []
+
+    # The city belongs on a Location row, not on a new organization column.
+    # The table has existed since the initial schema and has never held a row:
+    # twenty-seven postal addresses were sitting in a free-text field while the
+    # structured place to put them stayed empty.
+    city = city_from_address(
+        organization.headquarters_address, country_code=organization.country_code
+    )
+    if city:
+        existing = session.execute(
+            select(Location).where(
+                Location.organization_id == organization.id,
+                Location.location_type == "headquarters",
+            )
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                Location(
+                    organization_id=organization.id,
+                    location_type="headquarters",
+                    address_raw=organization.headquarters_address,
+                    city=city.value,
+                    postal_code=postal_code_from_address(
+                        organization.headquarters_address,
+                        country_code=organization.country_code,
+                    ),
+                    country_code=organization.country_code,
+                    is_primary=True,
+                )
+            )
+            _remember(organization, "city", city)
+            recovered.append("city")
+        elif not existing.city:
+            existing.city = city.value
+            existing.postal_code = postal_code_from_address(
+                organization.headquarters_address, country_code=organization.country_code
+            )
+            _remember(organization, "city", city)
+            recovered.append("city")
+
+    if not organization.description:
+        documents = session.execute(
+            select(RawDocument)
+            .where(RawDocument.organization_id == organization.id)
+            .order_by(RawDocument.byte_size.desc())
+            .limit(3)
+        ).scalars().all()
+        for document in documents:
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+            description = description_from_page(html)
+            if description:
+                organization.description = description.value
+                _remember(organization, "description", description)
+                recovered.append("description")
+                break
+
+    return recovered
 
 
 COLLECTOR = "country_inference"

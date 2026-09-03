@@ -552,3 +552,64 @@ table.data tbody tr.clickable { cursor: pointer; }
 .funnel tr.is-output td { font-weight: 600; }
 .conversion-row { display: flex; gap: 14px; margin-top: 12px; }
 .conversion-row .stat { flex: 1; }
+
+/* ---- Prospect completeness and reachability ---------------------------- *
+ * Missing is a state worth seeing, not an em dash. Reachability is shown as
+ * its own column so a company switchboard can never be read as a direct line. */
+
+.missing {
+  color: var(--text-faint);
+  font-style: italic;
+  font-size: var(--font-size-sm);
+}
+
+.reach {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 3px;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+.reach-best { background: rgba(46, 160, 92, 0.16); color: var(--ok, #2ea05c); font-weight: 600; }
+.reach-good { background: rgba(46, 160, 92, 0.10); color: var(--ok, #2ea05c); }
+/* Deliberately the colour of a caution, not of a success. */
+.reach-weak { background: rgba(200, 140, 20, 0.14); color: var(--warn, #c88c14); }
+.reach-none { background: rgba(120, 120, 140, 0.12); color: var(--text-muted); }
+
+.cq-row { display: block; margin-top: 2px; }
+.surface-cell { display: flex; flex-wrap: wrap; gap: 8px; font-size: var(--font-size-sm); }
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.check input { margin: 0; }
+
+/* ---- Coverage panel ---------------------------------------------------- */
+
+.coverage-grid { display: grid; grid-template-columns: 1fr; gap: 3px; }
+.coverage-row {
+  display: grid;
+  grid-template-columns: 130px 56px 1fr 62px;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-size-sm);
+}
+.coverage-row .cov-name { color: var(--text-muted); }
+.coverage-row .cov-n { text-align: right; font-variant-numeric: tabular-nums; }
+.coverage-row .cov-bar {
+  height: 8px;
+  background: var(--surface-raised);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.coverage-row .cov-bar i { display: block; height: 100%; background: var(--accent); }
+.coverage-row .cov-bar i.is-low { background: var(--warn, #c88c14); }
+.coverage-row .cov-bar i.is-empty { background: var(--text-faint); }
+.coverage-row .cov-pct { text-align: right; font-variant-numeric: tabular-nums; }
+.coverage-split { display: flex; gap: 14px; margin-bottom: 12px; }
+.coverage-split .stat { flex: 1; }

@@ -83,3 +83,30 @@ class TestExclusions:
         """XING is excluded for the same reason as LinkedIn: it is the same
         product in a different market, and the exclusion is about terms."""
         assert network in EXCLUDED_NETWORKS
+
+
+class TestAddressesAreAddresses:
+    """A press headline was stored as a headquarters address.
+
+    Airbnb's page put "Airbnb announces the Airbnb 2022 Summer Release: The
+    biggest change..." inside markup the extractor trusted, and the year then
+    read as a postcode and "Summer Release" as a city. The structured path
+    trusted its container; it now checks the content too.
+    """
+
+    @pytest.mark.parametrize(
+        "text,expected",
+        [
+            ("Airbnb announces the Airbnb 2022 Summer Release: The biggest change", False),
+            ("© 2026 Acme Ltd. All rights reserved.", False),
+            ("Subscribe to our newsletter for more", False),
+            ("Discover our new pricing", False),
+            ("Clearleft The Biamp Building 68 Middle Street Brighton BN1 1AL", True),
+            ("Gladbacher Straße 74, 40219 Düsseldorf", True),
+            ("316 W 12th St, Austin, TX 78701", True),
+        ],
+    )
+    def test_prose_is_rejected_and_addresses_are_kept(self, text, expected):
+        from app.extraction.contact import _reads_like_an_address
+
+        assert _reads_like_an_address(text) is expected

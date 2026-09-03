@@ -39,25 +39,6 @@ const STATUS_HELP: Record<string, string> = {
 };
 
 
-/** What kind of contact this is.
- *
- * A shared company mailbox is not a way to reach a person, and a table that
- * renders `info@acme.com` in the same column, in the same style, as
- * `jane@acme.com` invites the operator to treat them as equivalent. They are
- * not, so the kind is on the row and the company mailbox is styled as the
- * weaker thing it is.
- */
-function contactKind(p: ProspectSummary): { label: string; cls: string } | null {
-  if (p.email_address) {
-    return p.email_status === "role_account"
-      ? { label: "company mailbox", cls: "ck-company" }
-      : { label: "person email", cls: "ck-person" };
-  }
-  if (p.phone) return { label: "phone", cls: "ck-phone" };
-  if (p.booking_url) return { label: "booking link", cls: "ck-other" };
-  return null;
-}
-
 /** How the address was obtained — never conflated with whether it validates. */
 const ACQUISITION_LABEL: Record<string, string> = {
   observed: "observed",
@@ -88,22 +69,55 @@ const VALIDATION: Record<string, { label: string; cls: string; title: string }> 
   unknown: { label: "unverified", cls: "cv-warn", title: "Not yet validated." },
 };
 
+/** Person columns first, company context second, contact third.
+ *
+ * The order is the order the question is asked: who is this, why are they a
+ * buyer, where do they work, and how do we reach them. Person and company
+ * contact points never share a column.
+ */
+/** An absent field, shown as absent rather than as an em dash that could be
+ *  mistaken for a value. Missing is a state worth seeing. */
+function Missing() {
+  return <span className="missing" title="Not known">unknown</span>;
+}
+
 const COLUMNS = [
-  { key: "name", label: "Prospect", sortable: true },
-  { key: "title", label: "Title" },
-  { key: "tier", label: "Tier", width: 74 },
+  { key: "name", label: "Person", sortable: true },
+  { key: "title", label: "Role" },
+  { key: "tier", label: "Tier", width: 62 },
   { key: "company", label: "Company", sortable: true },
-  { key: "country", label: "Country", width: 86 },
-  { key: "size", label: "Size", width: 92 },
-  { key: "email", label: "Contact", width: 250 },
-  { key: "email_status", label: "Contact state", width: 190 },
-  { key: "phone", label: "Other", width: 140 },
-  { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 92 },
-  { key: "relevance", label: "Fit", sortable: true, numeric: true, width: 70 },
-  { key: "confidence", label: "Confidence", sortable: true, numeric: true, width: 108 },
+  { key: "domain", label: "Domain", width: 150 },
+  { key: "country", label: "Country", width: 82 },
+  { key: "city", label: "City", width: 110 },
+  { key: "industry", label: "Industry", width: 120 },
+  { key: "size", label: "Size", width: 88 },
+  { key: "person_email", label: "Person email", width: 210 },
+  { key: "company_email", label: "Company email", width: 190 },
+  { key: "phone", label: "Phone", width: 160 },
+  { key: "professional_url", label: "Public profile", width: 170 },
+  { key: "icp_score", label: "ICP", sortable: true, numeric: true, width: 86 },
+  { key: "confidence", label: "Confidence", sortable: true, numeric: true, width: 104 },
+  { key: "contactability", label: "Contactability", width: 150 },
   { key: "status", label: "Status", width: 160 },
-  { key: "last_evaluated_at", label: "Checked", sortable: true, width: 88 },
+  { key: "last_evaluated_at", label: "Checked", sortable: true, width: 86 },
 ];
+
+/** How directly this person can be reached. Never merged with `status`. */
+const REACH: Record<string, { label: string; cls: string; title: string }> = {
+  person_email: {
+    label: "person email", cls: "reach-best",
+    title: "An address belonging to this person.",
+  },
+  person_contact: {
+    label: "person contact", cls: "reach-good",
+    title: "A direct line, a booking link or their own site — reachable, no email.",
+  },
+  company_only: {
+    label: "company only", cls: "reach-weak",
+    title: "Reachable at the organization, not as an individual. This is not a personal contact.",
+  },
+  none: { label: "no contact", cls: "reach-none", title: "Nothing found yet." },
+};
 
 export default function Prospects() {
   const [params, setParams] = useSearchParams();
@@ -113,6 +127,9 @@ export default function Prospects() {
   const status = params.get("status") ?? "accepted";
   const tier = params.get("buyer_tier") ?? "";
   const emailState = params.get("email_status") ?? "";
+  const reach = params.get("contactability") ?? "";
+  const missing = params.get("missing") ?? "";
+  const stale = params.get("stale") ?? "";
   const sort = params.get("sort") ?? "confidence";
   const order = (params.get("order") ?? "desc") as "asc" | "desc";
   const page = Number(params.get("page") ?? "0");
@@ -133,12 +150,15 @@ export default function Prospects() {
     for (const s of status.split(",").filter(Boolean)) search.append("status", s);
     for (const t of tier.split(",").filter(Boolean)) search.append("buyer_tier", t);
     for (const e of emailState.split(",").filter(Boolean)) search.append("email_status", e);
+    if (reach) search.append("contactability", reach);
+    if (missing) search.append("missing", missing);
+    if (stale) search.set("stale", stale);
     search.set("sort", sort);
     search.set("order", order);
     search.set("limit", String(PAGE_SIZE));
     search.set("offset", String(page * PAGE_SIZE));
     return search.toString();
-  }, [q, status, tier, emailState, sort, order, page]);
+  }, [q, status, tier, emailState, reach, missing, stale, sort, order, page]);
 
   const { data, isPending, isError, error, isFetching } = useQuery({
     queryKey: ["prospects", query],
@@ -227,7 +247,45 @@ export default function Prospects() {
           <option value="unknown">Unknown</option>
         </select>
 
-        <button onClick={() => update({ status: null, buyer_tier: null, email_status: null, q: null })}>
+        {/* Reachability and gaps are the two things an operator filters on:
+            what can I act on now, and what still needs work. */}
+        <select
+          value={params.get("contactability") ?? ""}
+          onChange={(e) => update({ contactability: e.target.value || null, page: null })}
+          title="How directly this person can be reached"
+        >
+          <option value="">Any contactability</option>
+          <option value="person_email">Direct person email</option>
+          <option value="person_contact">Direct person contact</option>
+          <option value="company_only">Company contact only</option>
+          <option value="none">No contact</option>
+        </select>
+
+        <select
+          value={params.get("missing") ?? ""}
+          onChange={(e) => update({ missing: e.target.value || null, page: null })}
+          title="Show only prospects where this field is still unknown"
+        >
+          <option value="">Any completeness</option>
+          <option value="person_email">Missing person email</option>
+          <option value="phone">Missing phone</option>
+          <option value="professional_url">Missing public profile</option>
+          <option value="country">Missing country</option>
+          <option value="city">Missing city</option>
+          <option value="industry">Missing industry</option>
+          <option value="size">Missing size</option>
+        </select>
+
+        <label className="check" title="Not re-checked in the last 180 days">
+          <input
+            type="checkbox"
+            checked={params.get("stale") === "true"}
+            onChange={(e) => update({ stale: e.target.checked ? "true" : null, page: null })}
+          />
+          Stale
+        </label>
+
+        <button onClick={() => update({ status: null, buyer_tier: null, email_status: null, q: null, contactability: null, missing: null, stale: null })}>
           Clear
         </button>
 
@@ -286,8 +344,20 @@ export default function Prospects() {
                     </td>
                     <td>{p.buyer_tier.replace("tier_", "T").replace("non_buyer", "—")}</td>
                     <td title={p.company_name}>{p.company_name}</td>
-                    <td>{p.country_code ? <>{flag(p.country_code)} {p.country_code}</> : "—"}</td>
-                    <td style={{ color: "var(--text-muted)" }}>{p.size_band ?? "—"}</td>
+                    <td className="mono" style={{ color: "var(--text-muted)" }} title={p.domain ?? ""}>
+                      {p.domain ?? "—"}
+                    </td>
+                    <td>{p.country_code ? <>{flag(p.country_code)} {p.country_code}</> : <Missing />}</td>
+                    <td title={p.city ?? ""}>{p.city ?? <Missing />}</td>
+                    <td title={p.industry ?? ""}>{p.industry ?? <Missing />}</td>
+                    <td style={{ color: "var(--text-muted)" }}>
+                      {!p.size_band || p.size_band === "unknown" ? <Missing /> : p.size_band}
+                    </td>
+
+                    {/* The person's own address, and only that. A role mailbox
+                        attached to this person still shows here because it is
+                        attached to them in the data, but it is styled and
+                        labelled as the weaker thing it is. */}
                     <td className="mono" title={p.email_address ?? ""}>
                       {p.email_address ? (
                         <>
@@ -300,68 +370,107 @@ export default function Prospects() {
                           >
                             {p.email_address}
                           </a>
-                          {(() => {
-                            const kind = contactKind(p);
-                            return kind ? (
-                              <span className={`ck ${kind.cls}`}>{kind.label}</span>
-                            ) : null;
-                          })()}
-                        </>
-                      ) : (
-                        <span style={{ color: "var(--text-faint)" }}>—</span>
-                      )}
-                    </td>
-                    <td>
-                      {p.email_status ? (
-                        <>
-                          {/* Two independent axes. How we got it, and what we
-                              proved about it — collapsing them is the overclaim
-                              that makes a bought list worthless. */}
-                          <span
-                            className={`cq ${
-                              p.email_acquisition === "pattern_inferred" ? "cq-inferred" : "cq-observed"
-                            }`}
-                            title={
-                              p.email_acquisition === "pattern_inferred"
-                                ? "Generated from the organization's observed address pattern — never seen directly"
-                                : "Read from a page we fetched"
-                            }
-                          >
-                            {ACQUISITION_LABEL[p.email_acquisition ?? ""] ?? p.email_acquisition ?? "—"}
+                          <span className="cq-row">
+                            <span
+                              className={`cq ${
+                                p.email_acquisition === "pattern_inferred"
+                                  ? "cq-inferred" : "cq-observed"
+                              }`}
+                              title={
+                                p.email_acquisition === "pattern_inferred"
+                                  ? "Generated from the organization's observed address pattern — never seen directly"
+                                  : "Read from a page we fetched"
+                              }
+                            >
+                              {ACQUISITION_LABEL[p.email_acquisition ?? ""] ?? "—"}
+                            </span>
+                            {(() => {
+                              const v = VALIDATION[p.email_status ?? ""] ?? VALIDATION.unknown;
+                              return (
+                                <span className={`cv ${v.cls}`} title={v.title}>{v.label}</span>
+                              );
+                            })()}
                           </span>
-                          {(() => {
-                            const v = VALIDATION[p.email_status] ?? VALIDATION.unknown;
-                            return (
-                              <span className={`cv ${v.cls}`} title={v.title}>
-                                {v.label}
-                              </span>
-                            );
-                          })()}
                         </>
                       ) : (
-                        <span style={{ color: "var(--text-faint)" }}>—</span>
+                        <Missing />
                       )}
                     </td>
+
+                    {/* The company's mailbox, in its own column so it can never
+                        be mistaken for the one on the left. */}
+                    <td className="mono" title={p.company_email ?? ""}>
+                      {p.company_email ? (
+                        <a
+                          href={safeMailto(p.company_email)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="addr-company"
+                        >
+                          {p.company_email}
+                        </a>
+                      ) : (
+                        <Missing />
+                      )}
+                    </td>
+
                     <td className="mono">
                       {p.phone ? (
                         <>
                           <a href={safeTel(p.phone)} onClick={(e) => e.stopPropagation()}>{p.phone}</a>
-                          <span className="ck ck-phone">phone</span>
+                          <span className="ck ck-person">direct</span>
                         </>
-                      ) : p.booking_url ? (
-                        <a
-                          href={safeHref(p.booking_url)}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          onClick={(e) => e.stopPropagation()}
-                          title="Scheduling link this person published"
-                        >
-                          book ↗
-                        </a>
+                      ) : p.company_phone ? (
+                        <>
+                          <a
+                            href={safeTel(p.company_phone)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="addr-company"
+                          >
+                            {p.company_phone}
+                          </a>
+                          <span className="ck ck-company">switchboard</span>
+                        </>
                       ) : (
-                        "—"
+                        <Missing />
                       )}
                     </td>
+
+                    <td>
+                      {p.personal_site || p.professional_url || p.booking_url ? (
+                        <span className="surface-cell">
+                          {p.personal_site ? (
+                            <a
+                              href={safeHref(p.personal_site)} target="_blank"
+                              rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}
+                              title={p.personal_site}
+                            >
+                              own site ↗
+                            </a>
+                          ) : null}
+                          {p.professional_url ? (
+                            <a
+                              href={safeHref(p.professional_url)} target="_blank"
+                              rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}
+                              title={p.professional_url}
+                            >
+                              profile ↗
+                            </a>
+                          ) : null}
+                          {p.booking_url ? (
+                            <a
+                              href={safeHref(p.booking_url)} target="_blank"
+                              rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}
+                              title={p.booking_url}
+                            >
+                              book ↗
+                            </a>
+                          ) : null}
+                        </span>
+                      ) : (
+                        <Missing />
+                      )}
+                    </td>
+
                     <td className="num">
                       <Score
                         value={p.icp_score}
@@ -369,8 +478,13 @@ export default function Prospects() {
                           : p.icp_score >= 75 ? "a" : p.icp_score >= 50 ? "b" : p.icp_score >= 30 ? "c" : "d"}
                       />
                     </td>
-                    <td className="num">{percent(p.buyer_relevance)}</td>
                     <td className="num">{percent(p.confidence)}</td>
+                    <td>
+                      {(() => {
+                        const r = REACH[p.contactability] ?? REACH.none;
+                        return <span className={`reach ${r.cls}`} title={r.title}>{r.label}</span>;
+                      })()}
+                    </td>
                     <td>
                       <Pill tone={STATUS_TONE[p.status] ?? "neutral"} title={STATUS_HELP[p.status]}>
                         {p.status.replace(/_/g, " ")}

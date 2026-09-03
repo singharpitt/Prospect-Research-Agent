@@ -33,7 +33,7 @@ from app.models.base import (
 )
 from app.models.evidence import Evidence, Source
 from app.models.ops import Job
-from app.models.organization import Domain, Organization
+from app.models.organization import Domain, Location, Organization
 
 from app.models.person import PersonSurface, Email, Person, SuppressionEntry
 from app.models.prospect import Prospect
@@ -104,6 +104,15 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
     prospect.email_id = email.id if email else None
     prospect.status = result.status
     prospect.contactability = result.contactability
+    location = session.execute(
+        select(Location).where(Location.organization_id == organization.id)
+    ).scalars().first()
+    prospect.city = location.city if location else None
+    prospect.industry = organization.industry
+    prospect.company_email = organization.contact_email
+    prospect.company_phone = organization.phone
+    prospect.professional_url = _other_surface_url(session, person)
+    prospect.personal_site = _surface_url(session, person, SurfaceKind.PERSONAL_SITE)
     prospect.acceptance_reasons = result.as_reasons()
     prospect.confidence = result.confidence
     prospect.organization_confidence = result.organization_confidence
@@ -262,7 +271,7 @@ def _gather(session: Session, person: Person, organization: Organization) -> Pro
         organization_email=organization.contact_email,
         organization_address=organization.headquarters_address,
         personal_site=_surface_url(session, person, SurfaceKind.PERSONAL_SITE),
-        professional_url=_surface_url(session, person, SurfaceKind.PROFESSIONAL_PROFILE),
+        professional_url=_other_surface_url(session, person),
         contact_evidence_count=1 if email else 0,
         target_functions=profile.target_functions,
         is_suppressed=suppressed is not None,
@@ -359,6 +368,25 @@ def _sync_organization_status(session: Session, organization_id: uuid.UUID) -> N
         # No accepted prospects any more — step back rather than keeping a
         # status the data no longer supports.
         organization.status = OrgStatus.QUALIFIED if icp_ok else OrgStatus.REJECTED
+
+
+def _other_surface_url(session: Session, person: Person) -> str | None:
+    """The best surface that is not the person's own named domain.
+
+    Everything from an author page to a bio on a sibling company's site counts:
+    for an operator, any public page about this person is a professional URL,
+    and the finer taxonomy stays on the surface row for whoever needs it.
+    """
+    row = session.execute(
+        select(PersonSurface)
+        .where(
+            PersonSurface.person_id == person.id,
+            PersonSurface.kind != SurfaceKind.PERSONAL_SITE,
+        )
+        .order_by(PersonSurface.confidence.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    return row.url if row else None
 
 
 def _surface_url(session: Session, person: Person, kind: SurfaceKind) -> str | None:

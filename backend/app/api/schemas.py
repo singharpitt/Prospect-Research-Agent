@@ -153,7 +153,16 @@ class ProspectSummary(ORMModel):
     company_name: str
     domain: str | None = None
     country_code: str | None = None
+    city: str | None = None
+    industry: str | None = None
     size_band: str | None = None
+    #: The organization's contact points. Never merged with the person's.
+    company_email: str | None = None
+    company_phone: str | None = None
+    professional_url: str | None = None
+    personal_site: str | None = None
+    #: person_email | person_contact | company_only | none
+    contactability: str = "none"
     email_address: str | None = None
     email_status: str | None = None
     #: How the address was obtained — kept separate from whether it validates.
