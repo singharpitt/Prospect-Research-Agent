@@ -160,8 +160,24 @@ def looks_like_person_name(text: str | None) -> bool:
     return real_tokens >= 1
 
 
+#: An image filename that reached a title. A team page whose photo carries the
+#: person's role in its alt text or src produced "Chief Design Officer.jpg" —
+#: a real title with the asset extension still attached, which then ships to
+#: the operator and the export exactly like that.
+_FILE_EXTENSION = re.compile(
+    r"\.(?:jpe?g|png|gif|webp|svg|avif|bmp|tiff?)\b\s*$", re.IGNORECASE
+)
+
+
 def _clean(text: str | None) -> str:
-    return re.sub(r"\s+", " ", (text or "")).strip()
+    """Collapse whitespace, and drop an image extension that reached the text.
+
+    A team page whose photo carries the role in its alt text or filename
+    produced the title "Chief Design Officer.jpg", which then shipped to the
+    operator and into the CSV exactly like that.
+    """
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    return _FILE_EXTENSION.sub("", cleaned).strip()
 
 
 def _first_text_of(node: Node) -> str:

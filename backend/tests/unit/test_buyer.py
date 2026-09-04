@@ -335,3 +335,123 @@ class TestSelection:
             [candidate("Cy Coder", "Senior Engineer")], policy_for_size(30)
         )
         assert len(rejected) == 1
+
+
+class TestTheBandPrefersRatherThanProhibits:
+    """A size band expresses a preference. It should not return nobody.
+
+    In a company of a thousand people the functional leader who owns the budget
+    is a better target than the founder, so the 1000+ band asks for Tier 3. But
+    the pages we crawl — team and leadership pages — list the C-suite, which is
+    exactly what that band declines, and the result was zero buyers while the
+    founders sat in pages already on disk. Measured before this existed: 41
+    senior candidates dropped, 32 of them Tier 1, and Reddit, Airbnb and Figma
+    left with none at all.
+    """
+
+    @staticmethod
+    def _candidate(name, title, confidence=0.7):
+        return BuyerCandidate(
+            full_name=name, title=title,
+            classification=classify_title(title), confidence=confidence,
+        )
+
+    def test_a_c_suite_only_page_no_longer_yields_nobody(self):
+        policy = policy_for_size(None, open_roles=153)
+        assert policy.band == "1000+"
+        assert BuyerTier.TIER_1 not in policy.accepted_tiers
+
+        kept, rejected = select_buyers(
+            [
+                self._candidate("Steve Huffman", "Co-Founder & CEO"),
+                self._candidate("Jen Wong", "Chief Operating Officer"),
+            ],
+            policy,
+        )
+        assert [c.full_name for c in kept] == ["Steve Huffman", "Jen Wong"]
+        assert rejected == []
+
+    def test_the_bands_own_tier_still_wins_when_it_is_present(self):
+        """The fallback must not overrule the preference, only rescue it."""
+        policy = policy_for_size(None, open_roles=153)
+        kept, _ = select_buyers(
+            [
+                self._candidate("Steve Huffman", "Co-Founder & CEO"),
+                self._candidate("Dana Ray", "VP of Engineering"),
+            ],
+            policy,
+        )
+        assert [c.full_name for c in kept] == ["Dana Ray"]
+
+    def test_a_non_buyer_is_still_never_kept(self):
+        """The fallback rescues seniority, not anybody who appeared on a page."""
+        policy = policy_for_size(None, open_roles=153)
+        kept, rejected = select_buyers(
+            [
+                self._candidate("Sam Intern", "Junior Software Engineer"),
+                self._candidate("Pat Support", "Customer Support Representative"),
+            ],
+            policy,
+        )
+        assert kept == []
+        assert len(rejected) == 2
+
+    def test_the_fallback_respects_the_buyer_cap(self):
+        policy = policy_for_size(None, open_roles=153)
+        crowd = [
+            self._candidate(f"Chief {n} Officer", "Chief Operating Officer")
+            for n in "ABCDEFGHIJKLMNOP"
+        ]
+        kept, _ = select_buyers(crowd, policy)
+        assert len(kept) <= policy.max_buyers
+
+    def test_duplicates_are_not_rescued_twice(self):
+        policy = policy_for_size(None, open_roles=153)
+        kept, _ = select_buyers(
+            [
+                self._candidate("Steve Huffman", "Co-Founder & CEO"),
+                self._candidate("steve huffman", "Chief Executive Officer"),
+            ],
+            policy,
+        )
+        assert len(kept) == 1
+
+    def test_a_small_company_is_unaffected(self):
+        """Bands that already accept the founder must behave exactly as before."""
+        policy = policy_for_size(8, open_roles=1)
+        kept, _ = select_buyers(
+            [self._candidate("Ada Founder", "Founder and CEO")], policy
+        )
+        assert [c.full_name for c in kept] == ["Ada Founder"]
+
+
+class TestAnImageFilenameIsNotPartOfATitle:
+    """Observed live: Figma's Chief Design Officer was stored with the role
+    reading "Chief Design Officer.jpg", because the team page carried it in an
+    image attribute. It shipped to the UI and the CSV in that form."""
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("Chief Design Officer.jpg", "Chief Design Officer"),
+            ("Chief Design Officer.JPG", "Chief Design Officer"),
+            ("VP Engineering.png", "VP Engineering"),
+            ("Head of Product.webp", "Head of Product"),
+        ],
+    )
+    def test_the_extension_is_dropped(self, raw, expected):
+        assert normalize_title(raw) == expected
+
+    def test_a_real_title_is_untouched(self):
+        assert normalize_title("Chief Design Officer") == "Chief Design Officer"
+
+    def test_a_title_that_merely_contains_a_dot_survives(self):
+        """Only a trailing image extension goes; ordinary punctuation stays."""
+        assert normalize_title("Dr. Med. Director") == "Dr. Med. Director"
+
+    def test_the_classification_is_unaffected(self):
+        """The point is the stored string, not the tier — but prove the tier
+        did not move either."""
+        assert classify_title("Chief Design Officer.jpg").tier == classify_title(
+            "Chief Design Officer"
+        ).tier

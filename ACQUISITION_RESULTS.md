@@ -108,16 +108,91 @@ the binding constraint on buyer volume, ahead of anything Phases 2–4 can do.
 
 ---
 
+## Phase 1b — the buyer-selection fallback
+
+### What changed
+
+The size band expresses a *preference*, not a prohibition. It was being applied
+as a prohibition: the 1000+ band accepts only Tier 3, and the pages we crawl —
+team and leadership pages — list the C-suite. `select_buyers` now falls back to
+the most senior real buyers **only when the band's own tiers matched nobody**.
+
+Nothing about acceptance moved. A fallback buyer still needs a person-level
+contact, identity evidence, role evidence, and the same four confidence axes.
+When a Tier-3 candidate *is* present the band's preference still wins — proved
+by `test_the_bands_own_tier_still_wins_when_it_is_present`.
+
+### Measured
+
+| | Before | After | Gain |
+|---|---|---|---|
+| buyers | 67 | **81** | **+14** |
+| **network requests to add them** | — | — | **0** |
+| person emails | 5 | 5 | **0** |
+| identity surfaces | 3 | 3 | **0** |
+| **accepted prospects** | **6** | **6** | **0** |
+| company_contact_only | 57 | 62 | +5 |
+| missing_contact | 4 | 13 | +9 |
+| requests spent acquiring contacts for them | — | **27** | |
+
+New buyers, all genuine and all senior:
+
+```
+Airbnb    Brian Chesky, Joe Gebbia, Nathan Blecharczyk   (co-founders)
+Reddit    Steve Huffman + eight C-suite officers
+Figma     Loredana Crisan (Chief Design Officer)
+Elbdudler Fabiola Hedder, Gerd Keller, Torsten Wiesner   (Managing Directors)
+```
+
+### The result, stated plainly
+
+**Fourteen genuine senior decision-makers were added for zero requests, and not
+one of them is reachable.** 27 requests were spent looking; person emails did
+not move.
+
+This is the strongest confirmation yet of the review's central finding: large
+companies do not publish personal contacts for their executives, and adding
+more of their executives grows `company_contact_only` rather than `accepted`.
+
+**Retain it anyway.** The records are real and useful — name, role,
+organization, verified domain, company contact, evidence — and the alternative
+was discarding Reddit's founder because his title is too senior for his
+company's size band. But it is now measured that this lever does not produce
+accepted prospects.
+
+### False positives found and fixed
+
+Two title-extraction defects surfaced in the new rows:
+
+- **`Chief Design Officer.jpg`** — a team page carried the role in an image
+  attribute and the extension rode along into the stored title, the UI and the
+  CSV. Stripped at both `_clean` and `normalize_title`, with tests, and the one
+  existing row corrected.
+- `"unser Director Digital Media am besten selbst. F"` — German prose captured
+  as a title, classified Tier 4. Recorded, not yet fixed; it affects one row and
+  the tier is low enough that it does not reach acceptance.
+
+Identity was not affected in either case: both are real people at the right
+organizations.
+
+---
+
 ## Running totals
 
 | | |
 |---|---|
+| buyers | 66 → **81** |
 | accepted prospects | **6** (unchanged) |
-| new accepted prospects from Phase 1 | **0** |
-| requests consumed | **0** |
+| **new accepted prospects from Phases 1 and 1b** | **0** |
+| requests consumed | **27** |
 | blocked hosts | 0 new (5 total, pre-existing) |
 | failures | 0 |
-| accepted prospects per request | n/a — no requests spent |
+| **cost per new accepted prospect** | **undefined — none were produced** |
+
+**Against the 15–25 target from the existing cohort: we are at 6.** Two phases
+that cost almost nothing have moved the buyer count by 23% and the accepted
+count by zero. That is the measurement the target asked for, and it says the
+remaining accepted prospects are not in this cohort's large companies.
 
 ---
 

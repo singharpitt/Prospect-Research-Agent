@@ -194,6 +194,8 @@ def normalize_title(title: str | None) -> str:
     if not title:
         return ""
     text = str(title).strip()
+    # An image extension that rode in on an alt attribute or a filename.
+    text = re.sub(r"\.(?:jpe?g|png|gif|webp|svg|avif|bmp|tiff?)\b\s*$", "", text, flags=re.I)
     # Take the first segment: "CEO & Co-Founder, Acme Ltd" -> "CEO & Co-Founder"
     text = _NOISE_RE.split(text)[0]
     text = text.split(",")[0]
@@ -470,4 +472,49 @@ def select_buyers(
         if classification.tier in (BuyerTier.TIER_1, BuyerTier.TIER_2):
             senior_found += 1
 
+    if not kept:
+        kept, rejected = _fall_back_to_the_most_senior(ranked, policy, rejected)
+
     return kept, rejected
+
+
+def _fall_back_to_the_most_senior(
+    ranked: list[BuyerCandidate],
+    policy: BuyerPolicy,
+    rejected: list[BuyerCandidate],
+) -> tuple[list[BuyerCandidate], list[BuyerCandidate]]:
+    """Keep the most senior real buyers when the band's tiers matched nobody.
+
+    The band expresses a *preference*, not a prohibition: in a company of a
+    thousand people the functional leader who owns the budget is a better
+    target than the founder, so the 1000+ band asks for Tier 3. The pages we
+    actually crawl — team and leadership pages — list the C-suite, which is
+    precisely the tiers that band declines, and the result was nobody rather
+    than the next best person.
+
+    Measured on the live corpus before this existed: 41 senior candidates
+    dropped, 32 of them Tier 1, and Reddit, Airbnb and Figma left with zero
+    buyers while their founders sat in pages already on disk.
+
+    This changes only *whose row gets created*. Nothing about acceptance moves:
+    a fallback buyer still needs a person-level contact, still needs identity
+    and role evidence, and still passes the same four confidence axes.
+    """
+    fallback: list[BuyerCandidate] = []
+    still_rejected: list[BuyerCandidate] = []
+    seen: set[str] = set()
+
+    for candidate in rejected:
+        key = candidate.full_name.strip().lower()
+        if (
+            candidate.classification.is_buyer
+            and key
+            and key not in seen
+            and len(fallback) < policy.max_buyers
+        ):
+            seen.add(key)
+            fallback.append(candidate)
+        else:
+            still_rejected.append(candidate)
+
+    return fallback, still_rejected
