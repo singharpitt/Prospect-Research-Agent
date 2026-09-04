@@ -23,7 +23,7 @@ export default function ContactQueue() {
     queryKey: ["contact-queue", gap],
     queryFn: () =>
       api.get<ContactQueueResponse>(
-        `/contact-queue${gap ? `?gap=${encodeURIComponent(gap)}` : ""}`,
+        `/api/contact-queue${gap ? `?gap=${encodeURIComponent(gap)}` : ""}`,
       ),
   });
 

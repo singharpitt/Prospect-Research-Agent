@@ -223,6 +223,13 @@ class StoredPagesStrategy(ContactStrategy):
                 continue
 
             for address in extract_emails(html):
+                # A role mailbox is the company's, whatever it happens to spell.
+                # "Mark Chen" scores 0.6 against marketing@ on the substring
+                # rule, which cleared the sufficiency threshold at 0.76 and
+                # stopped the waterfall — so the company's marketing inbox was
+                # stored as his personal contact and no later strategy ever ran.
+                if address.partition("@")[0].lower() in ROLE_LOCAL_PARTS:
+                    continue
                 affinity = address_matches_person(address, context.person)
                 if affinity < 0.6:
                     continue
@@ -446,10 +453,18 @@ class PersonalSiteStrategy(ContactStrategy):
         """
         from app.core.evidence_store import read_document
 
+        # The full name as a phrase, never the surname alone. A surname is an
+        # ordinary word often enough to matter — "How", "Wise", "Long", "Bell"
+        # — and a bare substring search for "how" lands on "how we work",
+        # returns that region of the page, and offers whatever site is linked
+        # there as this person's own. The surfaces module was corrected for
+        # exactly this; this path had the same defect and was missed.
         first, last = _name_tokens(context.person)
-        needle = (last or first or "").strip()
-        if len(needle) < 3:
+        if not (first and last) or len(f"{first}{last}") < 6:
             return ""
+        pattern = re.compile(
+            rf"\b{re.escape(first)}\s+(?:[A-Z]\.?\s+)?{re.escape(last)}\b", re.IGNORECASE
+        )
 
         for document in context.stored_documents[:12]:
             if document.content_type and "html" not in document.content_type:
@@ -458,9 +473,10 @@ class PersonalSiteStrategy(ContactStrategy):
                 html = read_document(document).decode("utf-8", errors="replace")
             except (FileNotFoundError, OSError):
                 continue
-            index = html.lower().find(needle.lower())
-            if index < 0:
+            match = pattern.search(html)
+            if match is None:
                 continue
+            index = match.start()
             # A window, not the page: a team card is a few kilobytes at most.
             return html[max(0, index - 3000) : index + 3000]
         return ""

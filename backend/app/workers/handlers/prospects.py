@@ -133,7 +133,11 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
     prospect.email_acquisition = (
         getattr(email, "acquisition_method", None) or email.origin
     ) if email else None
-    prospect.phone = person.phone or organization.phone
+    # Person only. This used to fall back to the organization's number, so a
+    # shared switchboard appeared in the prospect's phone column and every
+    # reader — the table, the export, the API — presented it as a direct line
+    # for that individual. The company's number has its own column now.
+    prospect.phone = person.phone
     prospect.booking_url = person.booking_url
     prospect.icp_score = organization.icp_score
     prospect.size_band = size_band(organization.employee_count, candidate_open_roles(session, organization))

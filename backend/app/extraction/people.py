@@ -625,9 +625,21 @@ def _is_third_party_credit(
 
     # "Chief Operating Officer, Globex Industries" — the trailing segment is
     # neither a role nor a region, so it is most likely an employer.
+    #
+    # The region check is the point of the sentence above and was missing from
+    # the code below it. Without it "VP Marketing, EMEA", "CTO, Europe" and
+    # "Head of Sales, APAC" were all read as somebody else's employees and
+    # deleted — genuine buyers with ordinary regional titles, dropped silently
+    # and counted as quoted outsiders. `names_a_different_employer` consults the
+    # same vocabulary; this path did not.
     if "," in title:
         tail = title.split(",")[-1].strip()
-        if tail and not classify_title(tail).is_buyer and len(tail.split()) <= 5:
+        if (
+            tail
+            and tail.lower() not in _NOT_AN_EMPLOYER
+            and not classify_title(tail).is_buyer
+            and len(tail.split()) <= 5
+        ):
             return True
 
     return False

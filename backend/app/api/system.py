@@ -304,12 +304,17 @@ def _csv_safe(value: Any) -> Any:
 
 EXPORT_COLUMNS = [
     # Person first: the export's unit is a prospect, not a company.
-    "prospect_id", "status", "confidence",
+    # contactability sits beside status because they answer different
+    # questions, and a downstream process that needs an email must be able to
+    # filter on the difference rather than infer it.
+    "prospect_id", "status", "contactability", "confidence",
     "full_name", "title", "buyer_tier", "function", "buyer_relevance",
     "email", "email_status", "email_acquisition",
-    "phone", "booking_url", "linkedin_url",
+    # Person contact points and company contact points, never interleaved.
+    "person_phone", "booking_url", "linkedin_url",
+    "personal_site", "professional_url",
     "company", "domain", "country", "industry", "size_band", "employee_count",
-    "icp_score", "company_email", "company_address",
+    "city", "icp_score", "company_email", "company_phone", "company_address",
     "organization_confidence", "identity_confidence", "role_confidence",
     "contact_confidence", "blocked_on",
     "source", "evidence_count", "first_accepted_at", "last_evaluated_at",
@@ -381,7 +386,8 @@ def export_prospects(
                 [
                     _csv_safe(v)
                     for v in [
-                    str(prospect.id), str(prospect.status), round(prospect.confidence, 3),
+                    str(prospect.id), str(prospect.status),
+                    str(prospect.contactability), round(prospect.confidence, 3),
                     prospect.full_name, prospect.title or "",
                     str(prospect.buyer_tier), prospect.function or "",
                     round(prospect.buyer_relevance, 3),
@@ -390,13 +396,17 @@ def export_prospects(
                     prospect.phone or "",
                     prospect.booking_url or "",
                     (person.linkedin_url if person else "") or "",
+                    prospect.personal_site or "",
+                    prospect.professional_url or "",
                     prospect.company_name, prospect.domain or "",
                     prospect.country_code or "",
                     (organization.industry if organization else "") or "",
                     prospect.size_band or "",
                     (organization.employee_count if organization else "") or "",
+                    prospect.city or "",
                     prospect.icp_score or "",
                     (organization.contact_email if organization else "") or "",
+                    prospect.company_phone or "",
                     ((organization.headquarters_address if organization else "") or "").replace("\n", " "),
                     round(prospect.organization_confidence, 3),
                     round(prospect.identity_confidence, 3),

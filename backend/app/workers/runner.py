@@ -68,6 +68,28 @@ REFRESH_SWEEP_INTERVAL = timedelta(hours=1)
 BACKUP_INTERVAL = timedelta(hours=24)
 
 
+def _last_backup_at() -> datetime:
+    """When the most recent backup was taken, or long enough ago to take one.
+
+    Read from the catalogue rather than starting the clock at zero, so that a
+    worker restart is not itself a reason to run a full pg_dump, evidence
+    archive and restore-verify.
+    """
+    from sqlalchemy import func, select
+
+    from app.models.ops import BackupRecord
+
+    fallback = datetime.now(timezone.utc) - BACKUP_INTERVAL
+    try:
+        with session_scope() as session:
+            latest = session.execute(select(func.max(BackupRecord.created_at))).scalar_one()
+    except Exception:  # noqa: BLE001 - never block startup on this
+        return fallback
+    if latest is None:
+        return fallback
+    return latest if latest.tzinfo else latest.replace(tzinfo=timezone.utc)
+
+
 class Worker:
     def __init__(self, concurrency: int | None = None) -> None:
         settings = get_settings()
@@ -217,7 +239,11 @@ class Worker:
                 result = handler_fn(session, job)
 
             with session_scope() as session:
-                complete(session, job_id, result if isinstance(result, dict) else None)
+                complete(
+                    session, job_id,
+                    result if isinstance(result, dict) else None,
+                    worker_id=self.worker_id,
+                )
 
             with self._counter_lock:
                 self.jobs_completed += 1
@@ -247,7 +273,7 @@ class Worker:
     def _fail(self, job_id: uuid.UUID, error: str, *, retry: bool) -> None:
         try:
             with session_scope() as session:
-                fail(session, job_id, error, retry=retry)
+                fail(session, job_id, error, retry=retry, worker_id=self.worker_id)
         except Exception as exc:  # noqa: BLE001
             # If even recording the failure fails, the lease will expire and
             # the reaper will recover the job.
@@ -295,6 +321,10 @@ class Worker:
         this concurrently produce one job, not N.
         """
         last_refresh_sweep = datetime.now(timezone.utc) - REFRESH_SWEEP_INTERVAL
+        # Read from the catalogue rather than starting the clock at zero: a
+        # worker restart must not be a reason to take another full backup, and
+        # this process gets restarted often during development.
+        last_backup = _last_backup_at()
 
         while not self._stop.wait(MAINTENANCE_INTERVAL.total_seconds()):
             now = datetime.now(timezone.utc)
@@ -305,14 +335,22 @@ class Worker:
                         priority=100.0,
                         dedup_key=f"maintenance.reap:{now:%Y%m%d%H%M}",
                     )
-                    # Daily backup. The dedup key is the date, so several
-                    # worker replicas produce one backup, not N.
-                    enqueue(
-                        session, "maintenance.backup", {},
-                        priority=5.0,  # never ahead of real work
-                        dedup_key=f"maintenance.backup:{now:%Y%m%d}",
-                        max_attempts=2,
-                    )
+                    # Daily backup. The interval has to be checked here, the
+                    # way the refresh sweep checks its own: the date-based
+                    # dedup key only suppresses a duplicate while one is still
+                    # pending, so once a backup finished the next tick five
+                    # minutes later enqueued another. BACKUP_INTERVAL was
+                    # declared and never read, and the result was a full
+                    # pg_dump, evidence archive and restore-verify running
+                    # roughly every five minutes rather than once a day.
+                    if now - last_backup >= BACKUP_INTERVAL:
+                        enqueue(
+                            session, "maintenance.backup", {},
+                            priority=5.0,  # never ahead of real work
+                            dedup_key=f"maintenance.backup:{now:%Y%m%d}",
+                            max_attempts=2,
+                        )
+                        last_backup = now
                     if now - last_refresh_sweep >= REFRESH_SWEEP_INTERVAL:
                         enqueue(
                             session, "maintenance.schedule_refresh", {},

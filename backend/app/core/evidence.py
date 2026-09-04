@@ -148,6 +148,19 @@ def record(
         existing.confidence = max(existing.confidence, confidence)
         if raw_document_id is not None:
             existing.raw_document_id = raw_document_id
+        # Deduplication keys on the normalised *value*, so two observations
+        # that agree on the value can still differ in their detail. The contact
+        # search records "0 candidate(s)" as its value and which strategies ran
+        # in the payload: keeping the first payload meant a later run that
+        # tried more strategies was recorded as though it had not, so the
+        # diagnosis could never conclude the search was exhausted and
+        # NO_PUBLIC_CONTACT was unreachable for exactly the buyers it exists
+        # to describe. The newest observation's detail wins; the value, which
+        # is what was deduplicated on, does not change.
+        if value_json is not None and value_json != existing.value_json:
+            existing.value_json = value_json
+        if observed_at > (_aware(existing.observed_at) or observed_at):
+            existing.observed_at = observed_at
         return existing
 
     evidence = Evidence(

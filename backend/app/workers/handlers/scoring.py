@@ -189,6 +189,34 @@ def _recover_fields_from_stored(session: Session, organization: Organization) ->
     return recovered
 
 
+def _country_field(guess):
+    """Adapt a country inference to the shared provenance shape."""
+    from app.core.org_enrichment import FieldValue
+
+    return FieldValue(
+        value=guess.country,
+        source=guess.source,
+        # A ccTLD or a postal address is read off a page; nothing here is a
+        # guess, but nothing here is a company stating its own country either.
+        state="observed" if guess.source == "address" else "inferred",
+        confidence=guess.confidence,
+        detail=guess.detail,
+    )
+
+
+def _country_field_unknown_origin(country: str):
+    """Provenance for a value set before provenance was recorded."""
+    from app.core.org_enrichment import FieldValue
+
+    return FieldValue(
+        value=country,
+        source="earlier_pipeline",
+        state="inferred",
+        confidence=0.45,
+        detail="set by an earlier stage; see the evidence trail for the observation",
+    )
+
+
 COLLECTOR = "country_inference"
 COLLECTOR_VERSION = "1"
 
@@ -203,6 +231,26 @@ def _infer_missing_country(session: Session, organization: Organization) -> str 
     be able to tell which one they are looking at.
     """
     if organization.country_code:
+        # The value is already set, but it may predate provenance being
+        # recorded. Backfill the reason without touching the value: a country
+        # whose origin nobody can see is only marginally better than none,
+        # because a reader cannot tell an observation from an inference.
+        if "country_code" not in (organization.attribute_provenance or {}):
+            existing = infer_country(
+                address=organization.headquarters_address,
+                domain=organization.primary_domain,
+                phone=organization.phone,
+            )
+            if existing and existing.country == organization.country_code:
+                _remember(organization, "country_code", _country_field(existing))
+            else:
+                # Set by an earlier mechanism whose reasoning we cannot
+                # reconstruct here. Say so rather than invent one.
+                _remember(
+                    organization,
+                    "country_code",
+                    _country_field_unknown_origin(organization.country_code),
+                )
         return None
 
     guess = infer_country(
@@ -237,6 +285,11 @@ def _infer_missing_country(session: Session, organization: Organization) -> str 
         return None
 
     organization.country_code = guess.country
+    # The evidence graph holds the observation; the denormalised provenance
+    # holds the resolved answer beside the column it explains. Recording only
+    # the first means a reader of country_code cannot tell observed from
+    # inferred without a second query, which is the whole point of D-037.
+    _remember(organization, "country_code", _country_field(guess))
     evidence_store.record(
         session,
         subject_type="organization",

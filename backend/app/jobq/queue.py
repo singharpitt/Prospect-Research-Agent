@@ -161,11 +161,25 @@ def claim(
 
 
 def complete(
-    session: Session, job_id: uuid.UUID, result: dict[str, Any] | None = None
+    session: Session,
+    job_id: uuid.UUID,
+    result: dict[str, Any] | None = None,
+    *,
+    worker_id: str | None = None,
 ) -> None:
+    """Mark a job succeeded, if this worker still owns it.
+
+    The ownership check is not defensive noise. A lease can expire while a job
+    is still running — the heartbeat stops at shutdown while an in-flight job
+    runs to completion — and the reaper then hands the job to a second worker.
+    Without this, the first worker's late call would mark a job succeeded that
+    another worker is still running, or flip it back to pending underneath it.
+    """
+    stmt = update(Job).where(Job.id == job_id)
+    if worker_id is not None:
+        stmt = stmt.where(Job.locked_by == worker_id, Job.status == JobStatus.RUNNING.value)
     session.execute(
-        update(Job)
-        .where(Job.id == job_id)
+        stmt
         .values(
             status=JobStatus.SUCCEEDED.value,
             finished_at=_now(),
@@ -187,6 +201,7 @@ def fail(
     *,
     retry: bool = True,
     retry_after: timedelta | None = None,
+    worker_id: str | None = None,
 ) -> str:
     """Record a failure and decide the job's fate.
 
@@ -197,6 +212,11 @@ def fail(
     job = session.get(Job, job_id)
     if job is None:  # pragma: no cover - defensive
         return "missing"
+    if worker_id is not None and job.locked_by != worker_id:
+        # Another worker holds the lease now. Reporting this failure would
+        # reset a job that is currently running elsewhere, and would burn one
+        # of its attempts for a run it did not make.
+        return "reassigned"
 
     # Truncate: a stack trace from a parser failing on a hostile page can be
     # enormous, and the queue table is on the hot path.

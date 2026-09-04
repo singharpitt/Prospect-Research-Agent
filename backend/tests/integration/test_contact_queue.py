@@ -147,3 +147,21 @@ def test_the_queue_requires_authentication(db, unreachable_buyer):
     client, _ = _client(db)
     with client:
         assert client.get("/api/contact-queue").status_code == 401
+
+
+def test_the_prospect_detail_endpoint_returns_a_prospect(db, unreachable_buyer):
+    """A field added to the summary schema collided with an explicit keyword
+    in the detail constructor, so every click on a row returned 500. Nothing
+    exercised this endpoint, so nothing caught it."""
+    client, headers = _client(db)
+    with client:
+        listing = client.get("/api/prospects", headers=headers).json()
+        prospect_id = listing["items"][0]["id"]
+        response = client.get(f"/api/prospects/{prospect_id}", headers=headers)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["full_name"]
+    # The two views must agree: both read the denormalised copy on the row.
+    assert body["company_email"] == listing["items"][0]["company_email"]
+    assert body["industry"] == listing["items"][0]["industry"]

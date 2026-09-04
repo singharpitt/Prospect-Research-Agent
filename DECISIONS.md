@@ -849,3 +849,73 @@ that documents were read largest-first, so Jeremy Keith's bio — the one page
 linking `adactio.com` — never made the top twelve of Clearleft's thirty-one
 stored pages, and the strongest surface in the corpus was invisible. Person
 pages are read first.
+
+## D-040 — What the independent review found
+
+An independent review of the full branch produced fifteen findings. Eleven were
+verified against the running system and fixed; one did not reproduce and was
+rejected; the rest are recorded below as known.
+
+**Two were regressions introduced by the completeness phase itself.** Adding
+`industry` and `company_email` to the prospect summary schema collided with the
+same keywords passed explicitly to the detail constructor, so every request for
+a prospect's detail returned 500 — and no test touched that endpoint. The new
+contact-queue page fetched `/contact-queue` while every other page uses
+`/api/...`; the dev server answers unknown paths with `index.html` at 200, so
+the failure surfaced as a page that never rendered a row rather than as an
+error.
+
+**The rest were older and quieter.**
+
+*A city name outranked a stated country.* The gazetteer holds one country per
+city name, and cities repeat: `"Cambridge, MA, United States"` resolved to GB,
+`"Geelong, Victoria, Australia"` to CA. The value is written at 0.9 confidence
+and then scored, gated and exported on. An explicit country now wins, and a
+subdivision code anywhere in the label makes the gazetteer untrustworthy for it —
+"Birmingham, AL" returns nothing rather than England.
+
+*A role mailbox could become a personal contact.* `marketing@` scores 0.6
+against "Mark Chen" on the substring rule, which reached 0.76 — over the
+sufficiency threshold — so the waterfall stopped and no later strategy ever ran
+for him. This is the `company mailbox → person email` promotion the product
+forbids, arriving through arithmetic rather than intent.
+
+*Regional titles were deleted as testimonial credits.* "VP Marketing, EMEA",
+"CTO, Europe" and "Head of Sales, APAC" were all dropped. The comma heuristic
+never consulted the region vocabulary sitting twenty lines above it, which
+`names_a_different_employer` does consult.
+
+*The prospect's phone fell back to the organization's.* A shared switchboard
+appeared in the person's phone column, and every reader presented it as a direct
+line.
+
+*Deduplicated evidence kept its first payload.* The contact search records
+"0 candidate(s)" as its value and which strategies ran in the payload, so a
+later run that tried more strategies was recorded as though it had not — and the
+diagnosis could never conclude the search was exhausted. `NO_PUBLIC_CONTACT` was
+unreachable for exactly the buyers it exists to describe. This had been masked
+during development by deleting those evidence rows before each re-run.
+
+*The daily backup ran roughly every five minutes.* `BACKUP_INTERVAL` was
+declared and never read; the date-based dedup key only suppresses a duplicate
+while one is still pending. 152 full backup-and-restore cycles had accumulated.
+
+*The queue let a second worker's result overwrite the first's.* `complete()` and
+`fail()` rewrote the row without checking ownership, while the heartbeat stops at
+shutdown before in-flight jobs finish — so a reclaimed job could be marked
+succeeded by the worker that lost it.
+
+*A surname was still a search term in one path.* `_team_card_html` matched the
+bare surname as a substring, the same defect corrected in the surfaces module,
+which meant "how we work" could yield a stranger's site as a personal contact.
+
+**Rejected:** the report claimed email extraction without a text separator would
+fabricate `Saleshello@acme.com` from `<strong>Sales</strong>hello@acme.com`. It
+does not — the plausibility check rejects it. Recorded rather than acted on.
+
+**Known and not yet fixed** (each verified, none data-corrupting): the CSV export
+holds a database session open across streaming; three producers enqueue
+`prospect.evaluate` under different dedup keys and can race the unique
+constraint; `_probe` never returns None for a non-2xx response, making the `www.`
+fallback unreachable; `_record_success` runs before the transient-status check,
+so a 503 resets the failure counter.

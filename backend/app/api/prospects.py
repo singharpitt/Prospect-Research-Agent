@@ -273,8 +273,12 @@ def get_prospect(prospect_id: uuid.UUID, db: Session = Depends(get_db)) -> Prosp
         contact_confidence=prospect.contact_confidence,
         linkedin_url=person.linkedin_url if person else None,
         company_address=organization.headquarters_address if organization else None,
-        company_email=organization.contact_email if organization else None,
-        industry=organization.industry if organization else None,
+        # company_email and industry are NOT passed here. Both are now fields
+        # on ProspectSummary, so model_dump() already supplies them, and
+        # passing them again is a TypeError before __init__ ever runs — every
+        # request for a prospect's detail returned 500. The denormalised copy
+        # on the prospect row is the one to use: it is what the list view shows,
+        # and the two views must not disagree.
         employee_count=organization.employee_count if organization else None,
         emails=[
             {

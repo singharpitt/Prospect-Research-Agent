@@ -138,21 +138,38 @@ def country_from_location(label: str | None) -> str | None:
     if not parts:
         return None
 
-    # 1. City first: the highest-precision signal, and the only one that can
-    #    disambiguate "Berlin, DE" from Delaware.
+    # 1. An explicit country at the end wins over everything. The gazetteer
+    #    holds one country per city name and cities are not unique across the
+    #    world: it lists Cambridge as GB and Birmingham as GB, so consulting it
+    #    first turned "Cambridge, MA, United States" into a British company and
+    #    "Geelong, Victoria, Australia" into a Canadian one. The label already
+    #    said which country it meant.
+    tail = parts[-1]
+    upper = tail.upper().replace(" ", "")
+    if not (len(upper) in (2, 3) and upper in AMBIGUOUS_SUBDIVISION_CODES):
+        explicit = normalize_country_code(tail)
+        if explicit:
+            return explicit
+
+    # 2. A subdivision code anywhere in the label means the city gazetteer
+    #    cannot be trusted for it — "Birmingham, AL" is Alabama, not England,
+    #    and the union of US, Canadian and Australian codes cannot say which
+    #    nation on its own. An unknown country is a gap; a wrong one is scored,
+    #    gated and exported on.
+    if any(
+        len(part.upper().replace(" ", "")) in (2, 3)
+        and part.upper().replace(" ", "") in AMBIGUOUS_SUBDIVISION_CODES
+        for part in parts
+    ):
+        return None
+
+    # 3. Only now the city, which is precise when nothing contradicts it.
     for part in parts:
         city = CITY_COUNTRY.get(part)
         if city:
             return city
 
-    # 2. Then the trailing token as a country name or code.
-    tail = parts[-1]
-    upper = tail.upper().replace(" ", "")
-    if len(upper) in (2, 3) and upper in AMBIGUOUS_SUBDIVISION_CODES:
-        # A bare subdivision code with no recognised city. Refuse to guess.
-        return None
-
-    return normalize_country_code(tail)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -222,11 +239,20 @@ def _country_from_dense_address(address: str) -> tuple[str, str] | None:
     flat = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", strip_accents(address))
     # A city name anywhere in the string, matched on word boundaries so that a
     # street called "Berliner Allee" does not resolve as the city of Berlin.
+    #
+    # The *last* match wins, not the first. An address runs from the specific
+    # to the general, so the city sits near the end while a street name can
+    # borrow another city's name entirely: "Boston Manor Road, London" is in
+    # England, and taking the first match put it in the United States.
+    best: tuple[int, str, str] | None = None
     for city, country in CITY_COUNTRY.items():
         if len(city) < 4:
             continue
-        if re.search(rf"\b{re.escape(city)}\b", flat, re.IGNORECASE):
-            return country, f"address contains the city {city.title()}"
+        for match in re.finditer(rf"\b{re.escape(city)}\b", flat, re.IGNORECASE):
+            if best is None or match.start() > best[0]:
+                best = (match.start(), country, city)
+    if best:
+        return best[1], f"address contains the city {best[2].title()}"
     return None
 
 
