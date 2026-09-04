@@ -177,6 +177,67 @@ organizations.
 
 ---
 
+## Phase 2 — per-buyer person pages: **the cohort is already exhausted**
+
+### What was planned
+
+Fetch the employer-hosted person page for every buyer without a person-level
+contact, prioritised by evidence that such a page exists, and follow the
+contact and personal-site links from it.
+
+### What the corpus said before spending anything
+
+Of **75** buyers without a person-level contact, the stored corpus contains a
+person-page link for **11**. Inspecting those eleven:
+
+| Organization | Links | What they actually are |
+|---|---|---|
+| Redgate | 4 | `#kate-duggan` — **anchors on the team page itself**, already mined |
+| Airbnb | 3 | real pages: `/about-us/leadership/brian-chesky` |
+| Getsafe | 2 | one real interview page; one false match on "VAT ID No" |
+| Clearleft | 2 | one real page; one false match on a job title |
+
+**Genuinely addressable: five pages.**
+
+### And all five had already been fetched
+
+| Person | Person page | Requests spent | Candidates |
+|---|---|---|---|
+| Brian Chesky | `/about-us/leadership/brian-chesky` | 5 | **0** |
+| Joe Gebbia | `/about-us/leadership/joe-gebbia` | 5 | **0** |
+| Nathan Blecharczyk | `/about-us/leadership/nathan-blecharczyk` | 5 | **0** |
+| Marius Blaesing | Getsafe interview page (fetched twice) | 5 | **0** |
+| Rebecca Groves | `clearleft.com/about/team/rebecca-groves` (fetched **15 times**) | 1 | **0** |
+
+`PersonPageStrategy` already implements exactly what Phase 2 proposed: it reads
+person-page links out of stored team pages, falls back to path templates, and
+follows the personal-site links from whatever it finds. It has run against every
+one of these buyers. The pages exist, we fetched them, and they publish no way
+to reach the person.
+
+### Verdict
+
+**Phase 2 was not implemented, because measuring it first showed there was
+nothing for it to do.** Spending roughly 350 requests (75 buyers × up to 5) to
+re-confirm five known-empty pages would have been the most expensive way
+available to learn nothing.
+
+**Requests spent on Phase 2: 0.**
+
+### What this establishes about the cohort
+
+Across 43 organizations and 81 buyers we have now, at various times:
+
+- read every distinct page we hold (Phase 1)
+- matched every address-shaped string against every buyer (system review)
+- run the full contact waterfall against all 81 (Phases 1, 1b)
+- fetched every person page the corpus points at
+
+and arrived at **six** accepted prospects. **This cohort is exhausted.** The
+remaining 75 are not a backlog; they are a measured absence.
+
+---
+
 ## Running totals
 
 | | |
