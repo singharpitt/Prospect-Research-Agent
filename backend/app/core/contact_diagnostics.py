@@ -131,30 +131,92 @@ class BuyerDiagnosis:
         }
 
 
-def diagnose_buyer(session: Session, person: Person) -> BuyerDiagnosis:
+class _OrgCache:
+    """Memoises the organization-scoped half of a diagnosis.
+
+    Four of the eight queries a diagnosis makes are about the *organization*,
+    not the person — its record, its addresses, how many pages are stored, its
+    domain's mail profile. Colleagues share all four, so repeating them per
+    buyer made the queue endpoint scale with people rather than with companies.
+    """
+
+    __slots__ = ("session", "_orgs", "_emails", "_pages", "_profiles", "_person_emails")
+
+    def __init__(self, session: Session):
+        self.session = session
+        self._orgs: dict[Any, Organization | None] = {}
+        self._emails: dict[Any, list[Email]] = {}
+        self._pages: dict[Any, int] = {}
+        self._profiles: dict[str, Any] = {}
+        #: Loaded in one query for the whole run; None until then, so a
+        #: single-person diagnosis still falls back to a targeted query rather
+        #: than reading the whole table.
+        self._person_emails: dict[Any, list[Email]] | None = None
+
+    def preload_person_emails(self) -> None:
+        rows: dict[Any, list[Email]] = {}
+        for email in self.session.execute(
+            select(Email).where(Email.person_id.is_not(None))
+        ).scalars():
+            rows.setdefault(email.person_id, []).append(email)
+        self._person_emails = rows
+
+    def person_emails(self, person_id) -> list[Email]:
+        if self._person_emails is not None:
+            return self._person_emails.get(person_id, [])
+        return list(
+            self.session.execute(
+                select(Email).where(Email.person_id == person_id)
+            ).scalars()
+        )
+
+    def organization(self, organization_id):
+        if organization_id not in self._orgs:
+            self._orgs[organization_id] = self.session.get(Organization, organization_id)
+        return self._orgs[organization_id]
+
+    def emails(self, organization_id) -> list[Email]:
+        if organization_id not in self._emails:
+            self._emails[organization_id] = list(
+                self.session.execute(
+                    select(Email).where(Email.organization_id == organization_id)
+                ).scalars()
+            )
+        return self._emails[organization_id]
+
+    def pages(self, organization_id) -> int:
+        if organization_id not in self._pages:
+            self._pages[organization_id] = self.session.execute(
+                select(func.count(RawDocument.id)).where(
+                    RawDocument.organization_id == organization_id
+                )
+            ).scalar_one()
+        return self._pages[organization_id]
+
+    def profile(self, domain: str | None):
+        if not domain:
+            return None
+        if domain not in self._profiles:
+            self._profiles[domain] = self.session.execute(
+                select(DomainEmailProfile).where(DomainEmailProfile.domain == domain)
+            ).scalar_one_or_none()
+        return self._profiles[domain]
+
+
+def diagnose_buyer(
+    session: Session, person: Person, *, cache: "_OrgCache | None" = None
+) -> BuyerDiagnosis:
     """Classify why one buyer is unreachable."""
-    organization = session.get(Organization, person.organization_id)
+    cache = cache or _OrgCache(session)
+    organization = cache.organization(person.organization_id)
     domain = organization.primary_domain if organization else None
 
-    person_emails = session.execute(
-        select(Email).where(Email.person_id == person.id)
-    ).scalars().all()
-    org_emails = session.execute(
-        select(Email).where(Email.organization_id == person.organization_id)
-    ).scalars().all()
+    person_emails = cache.person_emails(person.id)
+    org_emails = cache.emails(person.organization_id)
     role_emails = [e for e in org_emails if e.is_role_account]
 
-    pages = session.execute(
-        select(func.count(RawDocument.id)).where(
-            RawDocument.organization_id == person.organization_id
-        )
-    ).scalar_one()
-
-    profile = None
-    if domain:
-        profile = session.execute(
-            select(DomainEmailProfile).where(DomainEmailProfile.domain == domain)
-        ).scalar_one_or_none()
+    pages = cache.pages(person.organization_id)
+    profile = cache.profile(domain)
 
     # A team card often links to the person's own page; the extractor records
     # it even when nothing has fetched it yet.
@@ -329,7 +391,9 @@ def diagnose_all(session: Session, *, only_unreachable: bool = True) -> list[Buy
             | (Prospect.status != ProspectStatus.ACCEPTED)
         )
     people = session.execute(stmt).scalars().unique().all()
-    return [diagnose_buyer(session, person) for person in people]
+    cache = _OrgCache(session)
+    cache.preload_person_emails()
+    return [diagnose_buyer(session, person, cache=cache) for person in people]
 
 
 def gap_distribution(diagnoses: list[BuyerDiagnosis]) -> list[dict[str, Any]]:

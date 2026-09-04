@@ -1,6 +1,6 @@
 # System Status — Prospect Research Agent
 
-**Last updated:** 2026-08-31 · measured live
+**Last updated:** 2026-09-04 · measured live
 **Verdict: Production V1 is NOT complete.** See §11 for the open gates.
 
 ---
@@ -62,6 +62,8 @@ Two rules shape everything downstream:
 docker compose up -d                                        # start everything
 docker compose run --rm api python -m app.cli stats         # funnel summary
 docker compose run --rm api python -m app.cli contact-gaps  # why buyers are unreachable
+docker compose run --rm api python -m app.cli validate       # 22 data invariants
+docker compose run --rm api python -m app.cli coverage       # field-level coverage
 docker compose run --rm api python -m app.cli backup --verify   # backup + restore-test
 docker compose run --rm api python -m pytest -q             # 903 tests
 ```
@@ -421,8 +423,9 @@ require one**, and the current implementation does not.
 | Performance | ✅ | 200k prospects: list 132 ms, search 0.19 ms, 567 MiB idle |
 | Backup — database | ✅ | restore **proven** into a scratch DB with row-count comparison |
 | Backup — evidence archive | ⚠️ | created and hashed, **never restore-tested** |
-| Data-quality review | 🔶 | contact claim audited (§4); full review not run |
-| **Independent review** | ⬜ | **not run — mandatory before V1 can be declared** |
+| Data-quality review | ✅ | **22 executable invariants** (`app.cli validate`), each proved by a test that breaks it on purpose |
+| API contract | ✅ | every UI endpoint's status, content type and schema; frontend fetch paths matched against published routes |
+| **Independent review** | 🔶 | two passes; 11 defects fixed in the first, second pass under way |
 
 903 passing tests are **not** a substitute for the independent review. Tests
 encode what was already thought of; a review is for what was not.
@@ -540,7 +543,7 @@ queued as buyer/organization sources, not as contact sources.
 
 ## 15. Git
 
-**23 commits, none pushed** to
+**31 commits, none pushed** to
 `git@github.com:singharpitt/Prospect-Research-Agent.git`.
 
 Held deliberately. The independent review has not run, and **git history is not
@@ -553,10 +556,10 @@ because commits exist.
 
 | | |
 |---|---|
-| Backend | 63 files · ~16,900 lines |
-| Tests | 21 files · ~5,400 lines · **903 passing, 0 failing** |
-| Frontend | 15 files · ~3,700 lines |
-| Database | 23 tables · 537 evidence rows · 563 raw documents |
+| Backend | 68 files · ~19,200 lines |
+| Tests | 31 files · ~7,200 lines · **1103 passing, 0 failing** |
+| Frontend | 15 files · ~4,000 lines |
+| Database | 24 tables · locations and person_surfaces now populated |
 | Decisions documented | 34 (D-001…D-034) |
 
 ---
