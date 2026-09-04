@@ -7,6 +7,7 @@ worked against real crawlers.
 
 from __future__ import annotations
 
+import ipaddress
 from unittest.mock import patch
 
 import pytest
@@ -203,3 +204,57 @@ class TestAssertSafeUrl:
     def test_blocked_url_raises_before_any_connection_is_attempted(self):
         with pytest.raises(SSRFBlocked):
             assert_safe_url("http://169.254.169.254/latest/meta-data/")
+
+
+class TestNat64IsJudgedOnTheAddressItWraps:
+    """A DNS64 resolver synthesises 64:ff9b:: addresses for IPv4-only hosts.
+
+    Blocking the prefix outright looked like the conservative choice and was
+    the opposite: measured on this deployment it made 73 of 122 known hosts
+    unreachable — stripe.com, figma.com and the Greenhouse API among them —
+    while adding no protection that judging the wrapped address does not give.
+
+    RFC 6052 puts the IPv4 address in the low 32 bits, so it is judged there,
+    exactly as ::ffff:, 6to4 and Teredo already were.
+    """
+
+    @pytest.mark.parametrize(
+        "address,wrapped",
+        [
+            ("64:ff9b::adec:fed5", "173.236.254.213"),
+            ("64:ff9b::6815:15a1", "104.21.21.161"),
+            ("64:ff9b::8.8.8.8", "8.8.8.8"),
+        ],
+    )
+    def test_a_public_ipv4_behind_nat64_is_allowed(self, address, wrapped):
+        assert is_blocked_ip(ipaddress.ip_address(address)) is None
+        assert is_blocked_ip(ipaddress.ip_address(wrapped)) is None
+
+    @pytest.mark.parametrize(
+        "address,why",
+        [
+            ("64:ff9b::7f00:1", "loopback"),          # 127.0.0.1
+            ("64:ff9b::a00:1", "private"),            # 10.0.0.1
+            ("64:ff9b::c0a8:1", "private"),           # 192.168.0.1
+            ("64:ff9b::ac10:1", "private"),           # 172.16.0.1
+            ("64:ff9b::a9fe:a9fe", "link-local"),     # cloud metadata
+            ("64:ff9b::0.0.0.0", "unspecified"),
+        ],
+    )
+    def test_a_private_ipv4_behind_nat64_is_still_refused(self, address, why):
+        """The case the blanket block existed for, and the only one that matters."""
+        reason = is_blocked_ip(ipaddress.ip_address(address))
+        assert reason is not None, f"{address} must be blocked"
+        assert why in reason
+
+    def test_the_metadata_service_cannot_be_reached_through_nat64(self):
+        """169.254.169.254 is the address an SSRF is usually aiming for."""
+        assert is_blocked_ip(ipaddress.ip_address("64:ff9b::a9fe:a9fe")) is not None
+
+    def test_the_local_use_nat64_prefix_stays_blocked(self):
+        """RFC 8215 space is network-specific and has no business in public DNS."""
+        assert is_blocked_ip(ipaddress.ip_address("64:ff9b:1::1")) is not None
+
+    def test_other_embedded_forms_are_unaffected(self):
+        assert is_blocked_ip(ipaddress.ip_address("::ffff:127.0.0.1")) is not None
+        assert is_blocked_ip(ipaddress.ip_address("::ffff:8.8.8.8")) is None

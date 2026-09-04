@@ -62,8 +62,21 @@ _EXTRA_BLOCKED_V6 = [
     ipaddress.ip_network("fe80::/10"),        # link-local
     ipaddress.ip_network("2001:db8::/32"),    # documentation
     ipaddress.ip_network("::/128"),           # unspecified
-    ipaddress.ip_network("64:ff9b::/96"),     # NAT64 — can wrap a private v4
+    # 64:ff9b::/96 is NOT here. It is the NAT64 well-known prefix, and it wraps
+    # an IPv4 address in its low 32 bits — so it is judged on that address
+    # below, exactly as ::ffff:, 6to4 and Teredo already are. Blocking the
+    # prefix outright looked conservative and was not: a DNS64 resolver
+    # synthesises these for ordinary IPv4-only hosts, and on this deployment
+    # that made 73 of 122 known hosts unreachable — stripe.com, figma.com and
+    # the Greenhouse API among them. A NAT64 address wrapping a *private* v4 is
+    # still blocked, which is the case the prefix was here to stop.
+    ipaddress.ip_network("64:ff9b:1::/48"),   # NAT64 local-use (RFC 8215)
 ]
+
+
+#: The NAT64 well-known prefix (RFC 6052). Addresses inside it are translations
+#: of an IPv4 address held in the low 32 bits, and are judged on that address.
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 
 
 class SSRFBlocked(Exception):
@@ -110,6 +123,12 @@ def is_blocked_ip(ip: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> st
             for embedded in addr.teredo:
                 if (reason := is_blocked_ip(embedded)) is not None:
                     return reason
+        if addr in _NAT64_WELL_KNOWN:
+            # RFC 6052: the low 32 bits are the IPv4 address being translated.
+            # Judge that, so a NAT64 address for a public host is allowed and
+            # one wrapping 127.0.0.1 or 10.0.0.1 is still refused.
+            embedded_v4 = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return is_blocked_ip(embedded_v4)
 
     # Ordered most-specific first. `is_private` is the broadest of these and
     # subsumes several others in CPython, so checking it early would report

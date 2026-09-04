@@ -238,6 +238,77 @@ remaining 75 are not a backlog; they are a measured absence.
 
 ---
 
+## Phase 3 — the person-first probe, and the defect it uncovered
+
+### The experiment
+
+Every accepted prospect the system has traces back to a person with an
+independent web presence, and three such sites are already in the corpus:
+`adactio.com`, `clagnut.com`, `chrishow.co.uk`. They link to their peers. Each
+hop lands on someone who, by construction, publishes a site — which is the only
+predictor of reachability that has held.
+
+**Step 1, zero requests:** those three pages link **92 distinct off-site
+domains**. Filtering platforms and services left about a dozen person-shaped
+ones.
+
+### What stopped it — and the finding that matters most in this whole project
+
+Eight of the first twelve candidates came back **"blocked by SSRF policy"**.
+They are ordinary public websites.
+
+They resolve to addresses in `64:ff9b::/96` — the **NAT64 well-known prefix**.
+A DNS64 resolver synthesises these for IPv4-only hosts, and the SSRF guard
+blocked the prefix outright, with the comment *"can wrap a private v4"*.
+
+The concern was right; the remedy was not. RFC 6052 puts the IPv4 address in the
+low 32 bits, so `64:ff9b::adec:fed5` **is** `173.236.254.213`, a perfectly
+public address. Blocking the prefix does not add protection — judging the
+wrapped address gives the same protection and lets the public case through,
+which is exactly how `::ffff:`, 6to4 and Teredo were already handled a few lines
+above.
+
+**Measured blast radius:**
+
+| | Before | After |
+|---|---|---|
+| known hosts reachable by the guard | **49 / 122** | **122 / 122** |
+
+**60% of the hosts this system knows about were unreachable** — stripe.com,
+figma.com, red-gate.com, the Greenhouse API. Every crawl, every phase, every
+"the company publishes nothing" conclusion drawn while this was true was drawn
+against a web 60% of which we could not open.
+
+The security property is unchanged and tested: a NAT64 address wrapping
+127.0.0.1, 10.0.0.1, 192.168.0.1, 172.16.0.1 or **169.254.169.254** — the cloud
+metadata address an SSRF is usually aiming for — is still refused, as is the
+RFC 8215 local-use prefix.
+
+### The experiment, re-run with hosts reachable
+
+23 requests over twelve personal sites:
+
+| | |
+|---|---|
+| publish a contact | **6 of 12 — 50%** |
+| state an employer | **0 of 12** |
+
+`toby@tosbourn.com`, `me@chrisburnell.com`, `eolas@mhicreachtain.com`,
+`jaywebhistory@gmail.com`, `fullonefrancesco@kerning.it`, `info@saltercane.com`.
+
+**Contact yield on the person-first channel is 50%, against 9% on the
+company-first channel.** That is the largest difference measured anywhere in
+this project.
+
+**And none of them is a prospect**, because a prospect needs an employer and a
+role, and these pages do not state one in a form worth trusting. The bottleneck
+moves rather than disappearing: from *finding a way to reach a human* to
+*attaching that human to a qualified organization*.
+
+No contact was attached to anybody. Nothing was persisted from this probe.
+
+---
+
 ## Running totals
 
 | | |
