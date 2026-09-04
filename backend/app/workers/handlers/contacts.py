@@ -33,6 +33,7 @@ from app.jobq import enqueue
 from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
 from app.models.base import BuyerTier, EmailStatus
+from app.core.documents import distinct_documents
 from app.models.evidence import RawDocument, Source
 from app.models.ops import Job
 from app.models.organization import Organization
@@ -46,6 +47,13 @@ log = get_logger(__name__)
 #: cheap ones, and a person who is genuinely unreachable should not consume a
 #: crawl budget proving it.
 REQUEST_BUDGET_PER_PERSON = 5
+
+#: Distinct pages handed to the contact strategies. The window used to be twelve
+#: *rows*, and the table holds about seven copies of each URL, so it was spent
+#: on repeats: Thoughtbot has seven distinct pages on disk and the strategies
+#: saw one. Twenty-four distinct URLs is more than any company in the corpus
+#: has, so this is no longer the binding constraint — the crawl is.
+STORED_DOCUMENT_WINDOW = 24
 MAX_PAGE_BYTES = 1024 * 1024
 
 
@@ -147,12 +155,26 @@ def _acquire_for(
     organization = session.get(Organization, person.organization_id)
     domain = organization.primary_domain if organization else None
 
-    documents = session.execute(
-        select(RawDocument)
-        .where(RawDocument.organization_id == person.organization_id)
-        .order_by(RawDocument.byte_size.desc())
-        .limit(12)
-    ).scalars().all()
+    # One row per distinct URL, not per fetch. The table holds roughly seven
+    # copies of each page, and a twelve-row window ordered by size was filled
+    # with copies of the same two pages: Thoughtbot has seven distinct URLs on
+    # disk and the strategies saw one of them.
+    first, _, last = (person.full_name or "").partition(" ")
+
+    def _is_this_persons_page(document: RawDocument) -> bool:
+        url = (document.url_canonical or "").lower()
+        return bool(
+            first and last
+            and first.lower() in url
+            and last.lower().split()[-1] in url
+        )
+
+    documents = distinct_documents(
+        session,
+        person.organization_id,
+        limit=STORED_DOCUMENT_WINDOW,
+        prefer=_is_this_persons_page,
+    )
 
     def guarded_fetch(url: str):
         """The only network access a strategy gets.

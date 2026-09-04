@@ -27,6 +27,7 @@ from app.core.buyer import (
     policy_for_size,
     select_buyers,
 )
+from app.core.documents import distinct_documents
 from app.core.evidence_store import store_fetch_result
 from app.core.normalize import (
     normalize_person_name,
@@ -363,16 +364,13 @@ def _absorb_stored_documents(
     if organization.primary_domain:
         own_domains.add(organization.primary_domain)
 
+    # Distinct URLs, best copy of each. Ordering by size over every stored fetch
+    # spent the whole window on repeat captures of the largest page.
     documents = [
         document
-        for document in session.execute(
-            select(RawDocument)
-            .where(RawDocument.organization_id == organization.id)
-            # Largest first: a richer capture of the same page is the one worth
-            # mining, and the size cap below then favours it.
-            .order_by(RawDocument.byte_size.desc())
-            .limit(MAX_STORED_DOCUMENTS * 3)
-        ).scalars().all()
+        for document in distinct_documents(
+            session, organization.id, limit=MAX_STORED_DOCUMENTS * 3
+        )
         if registrable_domain(document.hostname) in own_domains
     ][:MAX_STORED_DOCUMENTS]
 

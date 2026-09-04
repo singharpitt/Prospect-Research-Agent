@@ -1,0 +1,153 @@
+# Acquisition Results
+
+Measured against the live corpus. Gains are counted as **new** — a prospect that
+already existed is never recounted.
+
+---
+
+## Phase 1 — corpus mining, zero new requests
+
+### What changed
+
+Every extractor read a bounded window of `raw_documents`, and that table holds a
+row per *fetch*. The corpus is 1072 rows over **143 distinct URLs** — 7.5 copies
+of each — so a twelve-row window ordered by size was spent on repeat captures of
+the same two or three pages.
+
+`core/documents.py` now selects **one document per distinct URL** for the read
+path only. Nothing is deleted, no timestamp is rewritten, and the rows that are
+not selected keep every provenance link they had. The chosen copy is the
+**largest, newest as tiebreaker** — not simply the newest, because Dropbox once
+served a 477 KB about page and then a 142 KB one and reading only the latest
+lost eight buyers.
+
+Wired into all three read paths: contact strategies, buyer re-mining, and
+surface discovery. The window went from 12 rows to 24 distinct URLs, which is
+more than any organization in the corpus has.
+
+### Measured: what the extractor can now see
+
+| Organization | Distinct URLs visible **before** | **after** | on disk |
+|---|---|---|---|
+| Thoughtbot | 1 | **7** | 7 |
+| Clearleft | 4 | **13** | 13 |
+| Getsafe | 3 | **6** | 6 |
+| Netzstrategen | 2 | **5** | 5 |
+| Dropbox | 1 | **4** | 4 |
+| Redgate | 2 | **3** | 3 |
+
+Every organization now sees **100%** of the distinct pages we hold, against
+68% (2.6 of 3.8) before.
+
+### Measured: what that produced
+
+| | Before | After | Gain |
+|---|---|---|---|
+| raw documents | 1072 | 1072 | — |
+| **network requests** | — | — | **0** |
+| buyers | 66 | 67 | **+1** |
+| person emails | 5 | 5 | **0** |
+| person phones | 0 | 0 | **0** |
+| identity surfaces | 3 | 3 | **0** |
+| **accepted prospects** | **6** | **6** | **0** |
+
+66 buyers were re-processed with the budget forced to zero, so no strategy could
+touch the network; the document count confirms it.
+
+### Was the phase worth it?
+
+**It produced no new accepted prospects, and that is the correct result.** The
+system review had already checked every address-shaped string in every stored
+page against every unreachable buyer: exactly one "match" existed and it was
+`u002farkadi@150.jpg`, an escaped image filename. There was nothing on those
+pages to find, so widening the window could not find any.
+
+**Retain it.** Two reasons, neither of them a gain today:
+
+1. It removes a structural limit that would have silently capped every later
+   phase. Phase 2 fetches per-buyer pages; without this they would have been
+   downloaded and then hidden behind duplicates of the homepage.
+2. It makes the diagnosis trustworthy. "Searched to exhaustion" now means the
+   extractor actually saw the corpus.
+
+### False-positive check
+
+`role_mailbox_is_not_a_person_contact`, `company_mailbox_is_not_a_person_email`,
+`company_phone_is_not_a_person_phone` and the other 19 invariants: **no
+violations**. 1112 tests passing.
+
+### What Phase 1 uncovered instead
+
+Re-mining the widened corpus through the extractor surfaced **33 people we hold
+no row for** — including Steve Huffman (Reddit, Co-Founder & CEO), Drew Houston
+(Dropbox, Co-Founder and Co-CEO), Brian Chesky (Airbnb, Co-founder) and Dawn
+Delatte (thoughtbot, Head of Product & Design).
+
+Running them through the real selection path persisted **one**. The other 58
+candidates were rejected by policy, and the reason is not quality:
+
+```
+Reddit · band=1000+ · accepted_tiers={tier_3} · 9 candidates, 0 kept
+  rejected  Steve Huffman       Co-Founder & CEO              tier_1
+  rejected  Jen Wong            Chief Operating Officer       tier_2
+  rejected  Amit Puntambekar    Chief Technology Officer      tier_2
+  … six more C-suite officers
+```
+
+Corpus-wide, the size-band tier filter drops **41 senior candidates — 32 Tier-1
+and 9 Tier-2** — and leaves **Reddit, Airbnb and Figma with zero buyers** despite
+their founders and C-suite being visible in pages we already hold.
+
+The policy's intent is defensible: in a 1000+ company the functional leader who
+owns the budget is a better target than the CEO. The problem is that **the pages
+we crawl — team and leadership pages — list exactly the tiers that band
+rejects**, and the fallback is nothing rather than the next-best person.
+
+This is a product decision, not a defect, so it has not been changed. It is now
+the binding constraint on buyer volume, ahead of anything Phases 2–4 can do.
+
+---
+
+## Running totals
+
+| | |
+|---|---|
+| accepted prospects | **6** (unchanged) |
+| new accepted prospects from Phase 1 | **0** |
+| requests consumed | **0** |
+| blocked hosts | 0 new (5 total, pre-existing) |
+| failures | 0 |
+| accepted prospects per request | n/a — no requests spent |
+
+---
+
+## Interim conclusions
+
+### What worked
+- Distinct-URL selection: extraction went from seeing 68% of held pages to 100%
+- Zero cost, zero risk, no behaviour weakened, all invariants green
+
+### What did not
+- It produced no contacts, because the pages held none. The review predicted
+  this and the measurement confirmed it rather than contradicting it.
+
+### Highest-yield source so far
+`operator_list` — 10 organizations, 5 accepted prospects (0.50/org). The
+personal-site channel inside it produced 3 of the 6.
+
+### Highest-yield acquisition pattern so far
+**Employer page → person's own site → address published there.** Four of six
+accepted prospects came this way; three of the six addresses are not on the
+employer's domain at all.
+
+### Cost per new accepted prospect
+Phase 1: no requests, no new prospects. Undefined rather than infinite — the
+phase bought capability, not output.
+
+### Next recommendation
+Phase 2 (per-buyer person pages) is still the right next move, but **the
+buyer-selection tier policy now caps what any acquisition phase can deliver**:
+41 senior decision-makers are visible in pages already on disk and are being
+discarded before contact acquisition ever sees them. That decision should be
+settled first, because fetching more pages for buyers we then refuse to create
+is spending requests to reach the same ceiling.

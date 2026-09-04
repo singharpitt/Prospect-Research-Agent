@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.documents import distinct_documents
 from app.core.evidence_store import read_document
 from app.core.normalize import registrable_domain
 from app.models.base import SurfaceKind
@@ -191,14 +192,12 @@ def discover_from_stored(
     # alone buried it: Clearleft has thirty-one stored documents and Jeremy
     # Keith's bio — the one page that links adactio.com — was not in the top
     # twelve by bytes, so the strongest surface in the corpus was invisible.
-    everything = session.execute(
-        select(RawDocument)
-        .where(RawDocument.organization_id == organization.id)
-        .order_by(RawDocument.byte_size.desc())
-    ).scalars().all()
-    person_pages = [d for d in everything if _is_person_page(d.url_canonical, first, last)]
-    others = [d for d in everything if d not in person_pages]
-    documents = (person_pages + others)[:max_documents]
+    documents = distinct_documents(
+        session,
+        organization.id,
+        limit=max_documents,
+        prefer=lambda d: _is_person_page(d.url_canonical, first, last),
+    )
 
     found: dict[str, SurfaceCandidate] = {}
     for document in documents:
