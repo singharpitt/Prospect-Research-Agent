@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core import evidence as ev
@@ -90,6 +90,20 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
     now = datetime.now(timezone.utc)
 
     email = _best_email(session, person)
+
+    # Serialise evaluations of the same person across workers. The canonical
+    # dedup key (app/jobq/keys.py) stops the common case of two jobs being
+    # queued for the same work, but a person can still be reached by an
+    # organization-scoped job and a person-scoped one at the same moment, and
+    # select-then-insert has a window between the two statements. The lock is
+    # transaction-scoped, so it is released by the commit or the rollback
+    # without any explicit unlock; the unique constraint stays as the last
+    # boundary rather than the first.
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"prospect:{person.id}"},
+    )
+
     prospect = session.execute(
         select(Prospect).where(Prospect.person_id == person.id)
     ).scalar_one_or_none()

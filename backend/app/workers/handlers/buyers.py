@@ -51,6 +51,7 @@ from app.extraction.people import (
     find_team_page_urls,
 )
 from app.jobq import enqueue
+from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
 from app.models.base import BuyerTier, DomainStatus, OrgStatus
 from app.models.evidence import Source
@@ -318,7 +319,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             "prospect.evaluate",
             {"organization_id": str(organization.id)},
             priority=organization.priority_score - 1,
-            dedup_key=f"prospect.evaluate:{organization.id}",
+            dedup_key=job_keys.evaluate_organization(organization.id),
         )
 
     log.info(

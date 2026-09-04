@@ -341,3 +341,78 @@ class TestPoliteness:
         with pytest.raises(FetchError) as exc:
             fetch(db, "https://slow.example/x", check_robots=False)
         assert exc.value.permanent is False
+
+
+class TestTransientFailuresAreCounted:
+    """A 503 is a failed fetch and must be accounted as one.
+
+    The success was recorded before the transient check could raise, so a 503
+    zeroed consecutive_failures, consecutive_blocks and any cooldown. A host in
+    a bad deploy answering 503 to everything could never reach the failure
+    threshold, and the first 503 after a cooldown expired wiped the counter
+    that had produced it.
+    """
+
+    @staticmethod
+    def _health(db, hostname="good.example"):
+        from sqlalchemy import select
+
+        from app.models.ops import HostHealth
+
+        return db.execute(
+            select(HostHealth).where(HostHealth.hostname == hostname)
+        ).scalar_one_or_none()
+
+    @respx.mock
+    def test_a_503_does_not_reset_the_failure_counter(self, db, public_dns):
+        route("good.example", "/a").mock(return_value=httpx.Response(200, text="ok"))
+        route("good.example", "/b").mock(return_value=httpx.Response(503))
+
+        fetch(db, "https://good.example/a", check_robots=False)
+        db.commit()
+        assert self._health(db).consecutive_failures == 0
+
+        for _ in range(2):
+            with pytest.raises(FetchError):
+                fetch(db, "https://good.example/b", check_robots=False)
+        db.commit()
+
+        health = self._health(db)
+        assert health.consecutive_failures == 2, "a 503 must count as a failure"
+
+    @respx.mock
+    def test_recovery_resets_the_counter(self, db, public_dns):
+        """success -> 503 -> 503 -> success: state clears only on real success."""
+        route("good.example", "/ok").mock(return_value=httpx.Response(200, text="ok"))
+        route("good.example", "/bad").mock(return_value=httpx.Response(503))
+
+        fetch(db, "https://good.example/ok", check_robots=False)
+        for _ in range(2):
+            with pytest.raises(FetchError):
+                fetch(db, "https://good.example/bad", check_robots=False)
+        db.commit()
+        assert self._health(db).consecutive_failures == 2
+
+        fetch(db, "https://good.example/ok", check_robots=False)
+        db.commit()
+        assert self._health(db).consecutive_failures == 0
+
+    @respx.mock
+    @pytest.mark.parametrize("status", [500, 502, 503, 504])
+    def test_every_transient_status_is_treated_alike(self, db, public_dns, status):
+        route("good.example", f"/s{status}").mock(return_value=httpx.Response(status))
+        with pytest.raises(FetchError) as excinfo:
+            fetch(db, f"https://good.example/s{status}", check_robots=False)
+        db.commit()
+
+        # Transient, so retryable — not marked permanent like a 403.
+        assert excinfo.value.permanent is False
+        assert self._health(db).consecutive_failures >= 1
+
+    @respx.mock
+    def test_a_200_is_still_a_success(self, db, public_dns):
+        route("good.example", "/fine").mock(return_value=httpx.Response(200, text="fine"))
+        result = fetch(db, "https://good.example/fine", check_robots=False)
+        db.commit()
+        assert result.ok
+        assert self._health(db).consecutive_failures == 0

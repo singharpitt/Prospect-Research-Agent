@@ -384,6 +384,15 @@ class TestPipelineFailureHandling:
                     headers={"content-type": "text/html"},
                 )
             )
+            # A parked apex is now a reason to try www — plenty of companies
+            # park the bare name and serve the real site on the subdomain. Here
+            # there is nothing there, so the parked finding must survive.
+            route("www.northwind-analytics.com", "/robots.txt").mock(
+                return_value=httpx.Response(404)
+            )
+            route("www.northwind-analytics.com", "/").mock(
+                side_effect=httpx.ConnectError("no such host")
+            )
 
             enqueue(db, "source.discover", {"source_id": str(source.id)})
             db.commit()

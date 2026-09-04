@@ -919,3 +919,69 @@ holds a database session open across streaming; three producers enqueue
 constraint; `_probe` never returns None for a non-2xx response, making the `www.`
 fallback unreachable; `_record_success` runs before the transient-status check,
 so a 503 resets the failure counter.
+
+## D-041 — A dedup key is an identity, and lives in one place
+
+**Decision.** Job deduplication keys are constructed by `app/jobq/keys.py`, never
+spelled inline.
+
+**Why.** Three call sites enqueued `prospect.evaluate` for the same organization
+as `prospect.evaluate:{org}`, `…:after-contact:{org}` and `…:after-email:{org}`.
+Dedup applied within each producer and never between them, so three stages
+finishing near each other produced three concurrent evaluations of the same
+people — racing a unique constraint that then had to catch what the keys should
+have prevented. The trigger is not part of the identity: "re-evaluate because
+contacts changed" and "…because emails changed" are the same work.
+
+The constraint stays as the last boundary rather than the first, and a
+transaction-scoped advisory lock closes the remaining select-then-insert window.
+
+## D-042 — Reachable is not established
+
+**Decision.** `_probe` reports what happened; the caller decides whether that
+established the domain, through an explicit `_established()` predicate and a
+named `ESTABLISHED_STATUSES` set.
+
+**Why.** The fallback condition was `outcome is None`, which happens only when
+the request could not be *made*. A 404 is a perfectly successful request that
+establishes nothing, and it returned a dict — so the `www.` fallback and the
+DNS fallback beneath it were unreachable for the life of the project. A company
+serving a default vhost at the apex and its real site on www was marked
+unresolved, the job returned success so it never retried, and buyer discovery
+skipped that organization permanently.
+
+Two related corrections came out of the same change: a failing www probe used to
+erase what the apex had established, so a parked apex plus an unreachable www
+was reported as unresolved; and DNS-only acceptance now fires only when nothing
+was reached at all, because a parked page is a real finding and must not be
+overwritten by an inference from an A record.
+
+## D-043 — A transient status is a failure
+
+**Decision.** 5xx and timeout-shaped statuses are recorded as failures before
+the fetch raises.
+
+**Why.** The success was recorded first, so a 503 zeroed `consecutive_failures`,
+`consecutive_blocks` and any cooldown. A host in a bad deploy answering 503 to
+everything could never reach the failure threshold, so the crawler kept
+hammering it — and the first 503 after a cooldown expired wiped the counter that
+had produced the cooldown. Politeness that resets on the server's distress is
+not politeness.
+
+## D-044 — Invariants run against the database, not only against fixtures
+
+**Decision.** `python -m app.cli validate` runs 22 invariants against a live
+database and exits non-zero on anything critical or high, so it can gate a
+deploy. Every invariant is itself covered by a test that constructs the exact
+bad state it exists to catch.
+
+**Why.** Tests assert what the code does to data the tests invented. The
+defects that have actually mattered here were true statements about data we
+held: a role mailbox on a person, a country with no provenance, a switchboard in
+a person's phone column, a press headline stored as an address. None was a type
+error and none failed a unit test.
+
+**The second half is the important half.** A validator that always passes is
+worse than none — it is a green light with no sensor behind it — so
+`tests/integration/test_validate.py` breaks each rule deliberately and asserts
+the violation is reported, with the offending rows named.

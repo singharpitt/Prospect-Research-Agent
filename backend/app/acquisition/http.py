@@ -242,6 +242,20 @@ def fetch(
                     status=response.status_code,
                 )
 
+            # A 5xx is a failed fetch, and recording it as a success here
+            # zeroed consecutive_failures, consecutive_blocks and any cooldown
+            # before the transient check below could raise. A host in a bad
+            # deploy answering 503 to everything could therefore never reach
+            # the failure threshold, so the crawler kept hammering it — and the
+            # first 503 after a cooldown expired wiped the very counter that
+            # had produced the cooldown.
+            if response.status_code in TRANSIENT_STATUSES:
+                _record_failure(session, hostname, f"http_{response.status_code}")
+                raise FetchError(
+                    f"transient upstream error (HTTP {response.status_code})",
+                    status=response.status_code,
+                )
+
             _record_success(session, hostname, latency_ms)
 
             if response.is_redirect:
@@ -271,12 +285,6 @@ def fetch(
                 redirect_chain.append(current_url)
                 current_url = next_url
                 continue
-
-            if response.status_code in TRANSIENT_STATUSES:
-                raise FetchError(
-                    f"transient upstream error (HTTP {response.status_code})",
-                    status=response.status_code,
-                )
 
             return FetchResult(
                 url=target.url,

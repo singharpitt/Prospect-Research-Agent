@@ -134,3 +134,19 @@ original query had no index support at all, and real data is selective.
 reachability CHECK constraint rejected an accepted prospect whose email foreign
 key was null, which is the invariant working — a denormalised string copy is not
 a contact.
+
+## 2026-09-04 — reliability round
+
+**1103 passing, 0 failing.** 22 live invariants, no violations.
+
+| Area | File | What it protects |
+|---|---|---|
+| Domain fallback | `tests/integration/test_domain_fallback.py` | A 404 at the apex reaches the www probe; established is not the same as reachable |
+| Transient failures | `tests/integration/test_http_fetcher.py` | success → 503 → 503 → success; every 5xx counts as a failure; a 200 still clears state |
+| Live invariants | `tests/integration/test_validate.py` | Each of the 22 checks is proved by constructing the state it exists to catch |
+| API contract | `tests/integration/test_api_contract.py` | Every UI endpoint's status, content type and schema; 404 is JSON not HTML; empty is distinguishable from broken |
+| Frontend agreement | `tests/integration/test_api_contract.py` | Every path the frontend fetches is a route the API publishes, and lies under the proxied prefix |
+| Export | `tests/integration/test_export.py` | Chunked streaming holds no session across the response |
+
+**The scanner guard.** `test_the_scanner_actually_finds_something` exists
+because the two tests above it would both pass if the pattern stopped matching.

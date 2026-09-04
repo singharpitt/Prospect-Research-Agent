@@ -30,6 +30,7 @@ from app.core.contact_strategies import (
 from app.core.email_validation import assess
 from app.core.evidence_store import store_fetch_result
 from app.jobq import enqueue
+from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
 from app.models.base import BuyerTier, EmailStatus
 from app.models.evidence import RawDocument, Source
@@ -124,7 +125,7 @@ def acquire_contact(session: Session, job: Job) -> dict[str, Any]:
         )
         enqueue(
             session, "prospect.evaluate", {"organization_id": str(organization)},
-            priority=50.0, dedup_key=f"prospect.evaluate:after-contact:{organization}",
+            priority=50.0, dedup_key=job_keys.evaluate_organization(organization),
         )
 
     log.info("contacts.acquired", **summary)

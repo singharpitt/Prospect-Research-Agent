@@ -259,6 +259,19 @@ def cmd_seed_domains(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate(args: argparse.Namespace) -> int:
+    """Run the data-quality invariants against this database."""
+    from app.ops.validate import render, validate
+
+    with session_scope() as session:
+        report = validate(session)
+    print(render(report, as_json=args.json))
+    # Non-zero on anything critical or high, so this can gate a deploy.
+    if report.worst in ("critical", "high"):
+        return 1
+    return 0
+
+
 def cmd_coverage(args: argparse.Namespace) -> int:
     """Print field coverage over the buyer corpus."""
     from app.core.coverage import compute_coverage
@@ -438,6 +451,10 @@ def main(argv: list[str] | None = None) -> int:
     gaps.add_argument("--all", action="store_true", help="include reachable buyers")
     gaps.add_argument("--detail", action="store_true", help="list every buyer")
     gaps.set_defaults(func=cmd_contact_gaps)
+
+    val = sub.add_parser("validate", help="run data-quality invariants against the database")
+    val.add_argument("--json", action="store_true", help="machine-readable output")
+    val.set_defaults(func=cmd_validate)
 
     cov = sub.add_parser("coverage", help="field-level coverage over the buyer corpus")
     cov.set_defaults(func=cmd_coverage)

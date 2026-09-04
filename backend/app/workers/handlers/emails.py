@@ -131,13 +131,14 @@ def infer_emails(session: Session, job: Job) -> dict[str, Any]:
     # Contact discovery changed, so every prospect at this organization needs
     # re-judging.
     from app.jobq import enqueue
+    from app.jobq import keys as job_keys
 
     enqueue(
         session,
         "prospect.evaluate",
         {"organization_id": str(organization.id)},
         priority=organization.priority_score,
-        dedup_key=f"prospect.evaluate:after-email:{organization.id}",
+        dedup_key=job_keys.evaluate_organization(organization.id),
     )
 
     if source is not None:

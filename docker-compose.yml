@@ -59,6 +59,11 @@ services:
     volumes:
       - ./backend:/app
       - ./data:/data
+      # Read-only, and only so the contract test can check that every path the
+      # frontend fetches is a route the API actually publishes. A wrong path is
+      # answered by the dev server with index.html at 200, so nothing else
+      # catches it.
+      - ./frontend/src:/frontend-src:ro
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health/live', timeout=3).status==200 else 1)\""]

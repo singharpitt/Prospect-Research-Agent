@@ -343,20 +343,45 @@ def export_prospects(
     Suppressed prospects are excluded here rather than at ingest, so a
     suppression added later still takes effect on export.
     """
+    from sqlalchemy.orm import Session as SASession
+
     from app.models.prospect import Prospect
 
     statuses = [s.strip() for s in status.split(",") if s.strip()]
 
-    rows = db.execute(
-        select(Prospect)
-        .where(
-            Prospect.status.in_(statuses),
-            Prospect.status != ProspectStatus.SUPPRESSED,
-            Prospect.confidence >= min_confidence,
+    # The response streams *after* FastAPI has unwound the dependency stack, so
+    # the request-scoped session is already closed by the time the generator
+    # runs. Touching it there silently checks a connection back out of the pool
+    # that nothing returns until garbage collection, and a few concurrent
+    # exports exhaust the pool. The generator therefore owns its own
+    # short-lived sessions, bound to the same engine — taking the bind rather
+    # than a global factory keeps the test override working.
+    bind = db.get_bind()
+
+    #: Rows per round trip. Small enough that memory is bounded regardless of
+    #: `limit`, large enough that a 100k export is not 100k queries.
+    CHUNK = 500
+
+    def _page(session: SASession, offset: int) -> list[Prospect]:
+        return list(
+            session.execute(
+                select(Prospect)
+                .where(
+                    Prospect.status.in_(statuses),
+                    Prospect.status != ProspectStatus.SUPPRESSED,
+                    Prospect.confidence >= min_confidence,
+                )
+                # id is the tiebreaker: without it, rows sharing a confidence
+                # and a name could repeat or vanish across page boundaries.
+                .order_by(
+                    Prospect.confidence.desc().nullslast(),
+                    Prospect.full_name,
+                    Prospect.id,
+                )
+                .offset(offset)
+                .limit(min(CHUNK, limit - offset))
+            ).scalars()
         )
-        .order_by(Prospect.confidence.desc().nullslast(), Prospect.full_name)
-        .limit(limit)
-    ).scalars().all()
 
     organization_cache: dict[Any, Organization] = {}
     person_cache: dict[Any, Person] = {}
@@ -369,61 +394,75 @@ def export_prospects(
         buffer.seek(0)
         buffer.truncate(0)
 
-        for prospect in rows:
-            organization = organization_cache.get(prospect.organization_id)
-            if organization is None:
-                organization = db.get(Organization, prospect.organization_id)
-                organization_cache[prospect.organization_id] = organization
-            person = person_cache.get(prospect.person_id)
-            if person is None:
-                person = db.get(Person, prospect.person_id)
-                person_cache[prospect.person_id] = person
+        offset = 0
+        while offset < limit:
+            session = SASession(bind=bind)
+            try:
+                rows = _page(session, offset)
+                if not rows:
+                    return
+                for prospect in rows:
+                    organization = organization_cache.get(prospect.organization_id)
+                    if organization is None:
+                        organization = session.get(Organization, prospect.organization_id)
+                        organization_cache[prospect.organization_id] = organization
+                    person = person_cache.get(prospect.person_id)
+                    if person is None:
+                        person = session.get(Person, prospect.person_id)
+                        person_cache[prospect.person_id] = person
 
-            reasons = prospect.acceptance_reasons or {}
-            blocked = ", ".join(reasons.get("blocking_failures", []))
+                    reasons = prospect.acceptance_reasons or {}
+                    blocked = ", ".join(reasons.get("blocking_failures", []))
 
-            writer.writerow(
-                [
-                    _csv_safe(v)
-                    for v in [
-                    str(prospect.id), str(prospect.status),
-                    str(prospect.contactability), round(prospect.confidence, 3),
-                    prospect.full_name, prospect.title or "",
-                    str(prospect.buyer_tier), prospect.function or "",
-                    round(prospect.buyer_relevance, 3),
-                    prospect.email_address or "", prospect.email_status or "",
-                    prospect.email_acquisition or "",
-                    prospect.phone or "",
-                    prospect.booking_url or "",
-                    (person.linkedin_url if person else "") or "",
-                    prospect.personal_site or "",
-                    prospect.professional_url or "",
-                    prospect.company_name, prospect.domain or "",
-                    prospect.country_code or "",
-                    (organization.industry if organization else "") or "",
-                    prospect.size_band or "",
-                    (organization.employee_count if organization else "") or "",
-                    prospect.city or "",
-                    prospect.icp_score or "",
-                    (organization.contact_email if organization else "") or "",
-                    prospect.company_phone or "",
-                    ((organization.headquarters_address if organization else "") or "").replace("\n", " "),
-                    round(prospect.organization_confidence, 3),
-                    round(prospect.identity_confidence, 3),
-                    round(prospect.role_confidence, 3),
-                    round(prospect.contact_confidence, 3),
-                    blocked,
-                    prospect.origin_source_key or "",
-                    prospect.evidence_count,
-                    prospect.first_accepted_at or "",
-                    prospect.last_evaluated_at or "",
-                    f"/api/prospects/{prospect.id}",
-                    ]
-                ]
-            )
-            yield buffer.getvalue()
-            buffer.seek(0)
-            buffer.truncate(0)
+                    writer.writerow(
+                        [
+                            _csv_safe(v)
+                            for v in [
+                            str(prospect.id), str(prospect.status),
+                            str(prospect.contactability), round(prospect.confidence, 3),
+                            prospect.full_name, prospect.title or "",
+                            str(prospect.buyer_tier), prospect.function or "",
+                            round(prospect.buyer_relevance, 3),
+                            prospect.email_address or "", prospect.email_status or "",
+                            prospect.email_acquisition or "",
+                            prospect.phone or "",
+                            prospect.booking_url or "",
+                            (person.linkedin_url if person else "") or "",
+                            prospect.personal_site or "",
+                            prospect.professional_url or "",
+                            prospect.company_name, prospect.domain or "",
+                            prospect.country_code or "",
+                            (organization.industry if organization else "") or "",
+                            prospect.size_band or "",
+                            (organization.employee_count if organization else "") or "",
+                            prospect.city or "",
+                            prospect.icp_score or "",
+                            (organization.contact_email if organization else "") or "",
+                            prospect.company_phone or "",
+                            ((organization.headquarters_address if organization else "") or "").replace("\n", " "),
+                            round(prospect.organization_confidence, 3),
+                            round(prospect.identity_confidence, 3),
+                            round(prospect.role_confidence, 3),
+                            round(prospect.contact_confidence, 3),
+                            blocked,
+                            prospect.origin_source_key or "",
+                            prospect.evidence_count,
+                            prospect.first_accepted_at or "",
+                            prospect.last_evaluated_at or "",
+                            f"/api/prospects/{prospect.id}",
+                            ]
+                        ]
+                    )
+                    yield buffer.getvalue()
+                    buffer.seek(0)
+                    buffer.truncate(0)
+
+                offset += len(rows)
+            finally:
+                # Closed on every path, including the client hanging up
+                # mid-stream: an abandoned download must not strand a
+                # connection in the pool.
+                session.close()
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     return StreamingResponse(

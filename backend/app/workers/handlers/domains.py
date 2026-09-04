@@ -56,6 +56,23 @@ MIN_CONTENT_BYTES = 512
 PRIMARY_DOMAIN_MIN_CONFIDENCE = 0.7
 
 
+#: Probe outcomes that mean "this hostname serves the company's site". Anything
+#: else — a 404, a parked page, a near-empty body — is a reason to keep looking,
+#: not a result to stop on.
+ESTABLISHED_STATUSES = frozenset({"verified", "verified_unconfirmed", "verified_dns_only"})
+
+
+def _established(outcome: dict[str, Any] | None) -> bool:
+    """Did this probe actually establish the domain?
+
+    Written as a predicate rather than an `is None` check because the two are
+    not the same thing and conflating them cost the www fallback entirely:
+    `_probe` returns None only when the request could not be made at all, while
+    a 404 is a perfectly successful request that establishes nothing.
+    """
+    return bool(outcome) and outcome.get("status") in ESTABLISHED_STATUSES
+
+
 @handler("domain.verify")
 def verify_domain(session: Session, job: Job) -> dict[str, Any]:
     organization_id = job.payload.get("organization_id")
@@ -78,11 +95,34 @@ def verify_domain(session: Session, job: Job) -> dict[str, Any]:
     # Try the apex first; a great many company sites only answer on www.
     blocked: set[str] = set()
     outcome = _probe(session, organization, source, domain, f"https://{hostname}/", blocked)
-    if outcome is None and not hostname.startswith("www."):
-        outcome = _probe(
+
+    # A 404 at the apex is not a verified domain, and the fallback exists for
+    # exactly that case: a default vhost answering the bare name while the real
+    # site lives on www. The old condition was `outcome is None`, which only
+    # happens on a transport failure — a *response* that failed always returned
+    # a dict, so the www probe and the DNS fallback below it were unreachable
+    # and such a company was permanently marked unresolved. The job then
+    # returned success, so it never retried, and buyer discovery skipped the
+    # organization for good.
+    if not _established(outcome) and not hostname.startswith("www."):
+        # Each probe writes its finding onto the domain row as it goes, so a
+        # failing www attempt would erase what the apex established — a parked
+        # apex plus an unreachable www came out as "unresolved", losing the one
+        # fact we actually had. The apex finding is held and restored unless
+        # www does better.
+        before = (domain.status, domain.confidence, domain.is_parked, domain.resolves)
+        www_outcome = _probe(
             session, organization, source, domain, f"https://www.{hostname}/", blocked
         )
+        if _established(www_outcome) or outcome is None:
+            outcome = www_outcome
+        elif outcome is not None:
+            domain.status, domain.confidence, domain.is_parked, domain.resolves = before
 
+    # DNS-only acceptance is for "we could not reach it at all", not for "we
+    # reached it and it told us something". A parked page is a real finding,
+    # and assigning the fallback's result over it turned a known-parked domain
+    # into an unresolved one.
     if outcome is None:
         outcome = _accept_on_dns_alone(
             session, organization, source, domain, blocked=bool(blocked)

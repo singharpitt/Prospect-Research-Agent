@@ -90,3 +90,15 @@ both rejected — see D-038.
 populated/observed/inferred/stale. The Prospects table now carries person and
 company contact points in separate columns, with filters for contactability,
 missing fields and staleness. The dashboard shows coverage beside the funnel.
+
+## 2026-09-04 — reliability round
+
+Four verified defects closed, each with the regression test that would have
+caught it: the CSV export held a request session across streaming; three
+producers enqueued the same work under three dedup keys; `_probe` never returned
+None for a non-2xx response so the www fallback was unreachable; and a 503 was
+recorded as a success, resetting the failure counter.
+
+Added `python -m app.cli validate` — 22 invariants over a live database, exiting
+non-zero on critical or high, each one covered by a test that breaks the rule on
+purpose.
