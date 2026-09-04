@@ -56,10 +56,16 @@ MIN_CONTENT_BYTES = 512
 PRIMARY_DOMAIN_MIN_CONFIDENCE = 0.7
 
 
-#: Probe outcomes that mean "this hostname serves the company's site". Anything
-#: else — a 404, a parked page, a near-empty body — is a reason to keep looking,
-#: not a result to stop on.
-ESTABLISHED_STATUSES = frozenset({"verified", "verified_unconfirmed", "verified_dns_only"})
+#: Probe outcomes that mean "this hostname serves the company's site, well
+#: enough to represent it". Anything else — a 404, a parked page, a near-empty
+#: body — is a reason to keep looking, not a result to stop on.
+#:
+#: "verified_unconfirmed" is deliberately absent. It is scored 0.5, below
+#: PRIMARY_DOMAIN_MIN_CONFIDENCE, so it can never become the primary domain:
+#: treating it as established stopped the www probe at precisely the outcome
+#: that leaves the organization with no usable domain, and the ICP gate then
+#: declines a company whose real, corroborated site was one request away.
+ESTABLISHED_STATUSES = frozenset({"verified", "verified_dns_only"})
 
 
 def _established(outcome: dict[str, Any] | None) -> bool:
@@ -105,19 +111,27 @@ def verify_domain(session: Session, job: Job) -> dict[str, Any]:
     # returned success, so it never retried, and buyer discovery skipped the
     # organization for good.
     if not _established(outcome) and not hostname.startswith("www."):
-        # Each probe writes its finding onto the domain row as it goes, so a
-        # failing www attempt would erase what the apex established — a parked
-        # apex plus an unreachable www came out as "unresolved", losing the one
-        # fact we actually had. The apex finding is held and restored unless
-        # www does better.
-        before = (domain.status, domain.confidence, domain.is_parked, domain.resolves)
+        # Commit what the apex established before touching the network again.
+        # The www fetch reserves a politeness slot, and a blocked host makes
+        # that call roll the transaction back — which would discard the apex
+        # probe's evidence rows and its stored document while leaving the
+        # domain's verdict to be committed later with no provenance behind it.
+        session.commit()
+
         www_outcome = _probe(
             session, organization, source, domain, f"https://www.{hostname}/", blocked
         )
         if _established(www_outcome) or outcome is None:
             outcome = www_outcome
-        elif outcome is not None:
-            domain.status, domain.confidence, domain.is_parked, domain.resolves = before
+        else:
+            # Restore every field the www probe touched, not the four that were
+            # once listed by hand: it also writes http_status, title, final_url,
+            # redirects_to_hostname and the seen timestamps, and a hand-picked
+            # subset committed a row that was half one probe and half the other
+            # — PARKED with the *other* host's 404 and title beside it. Reading
+            # the committed apex state back is complete by construction.
+            session.rollback()
+            session.refresh(domain)
 
     # DNS-only acceptance is for "we could not reach it at all", not for "we
     # reached it and it told us something". A parked page is a real finding,

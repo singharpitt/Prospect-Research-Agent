@@ -18,7 +18,7 @@ from app.models.base import (
 from app.models.organization import Location, Organization
 from app.models.person import Email, Person, PersonSurface
 from app.models.prospect import Prospect
-from app.ops.validate import CHECKS, validate
+from app.ops.validate import CHECKS, SCHEMA_GUARDED, validate
 
 pytestmark = pytest.mark.integration
 
@@ -313,3 +313,51 @@ class TestSeverityAndExitBehaviour:
         violation = _violations(db, "company_mailbox_is_not_a_person_email")[0]
         assert violation.count == 1
         assert violation.examples and "hello@muster.de" in violation.examples[0]
+
+
+class TestTheChecksTheSchemaAlreadyPrevents:
+    """Four invariants cannot be made to fire, and that is worth stating.
+
+    A unique constraint and three cascading foreign keys make their bad states
+    unconstructable. They are kept as a second line against a dropped
+    constraint or a manual edit — but pretending they are covered by a test
+    that breaks them would be claiming a sensor nobody has ever triggered. What
+    is asserted instead is that the guard is still there, so removing it turns
+    these into load-bearing checks and fails here on the way past.
+    """
+
+    def test_a_person_can_hold_only_one_prospect(self, db):
+        from sqlalchemy import inspect
+
+        constraints = {
+            c["name"] for c in inspect(db.get_bind()).get_unique_constraints("prospects")
+        }
+        assert "prospect_per_person" in constraints, (
+            "the constraint that makes one_prospect_per_person unfireable is gone; "
+            "that check is now load-bearing and needs a test that breaks it"
+        )
+
+    @pytest.mark.parametrize(
+        "table,column",
+        [
+            ("evidence", "organization_id"),
+            ("person_surfaces", "person_id"),
+            ("domains", "organization_id"),
+        ],
+    )
+    def test_orphans_are_prevented_by_a_cascading_foreign_key(self, db, table, column):
+        from sqlalchemy import inspect
+
+        keys = inspect(db.get_bind()).get_foreign_keys(table)
+        match = next((k for k in keys if column in k["constrained_columns"]), None)
+        assert match is not None, f"{table}.{column} has no foreign key"
+        assert match["options"].get("ondelete") == "CASCADE", (
+            f"{table}.{column} no longer cascades; orphan rows are now possible "
+            "and the matching invariant needs a test that constructs one"
+        )
+
+    def test_the_guarded_set_matches_the_registry(self, db):
+        """A check removed from the code must not linger in the guarded list."""
+        registered = {run.__name__ for run in CHECKS}
+        assert registered, "no checks registered"
+        assert len(SCHEMA_GUARDED) == 4

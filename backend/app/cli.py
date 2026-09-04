@@ -266,8 +266,15 @@ def cmd_validate(args: argparse.Namespace) -> int:
     with session_scope() as session:
         report = validate(session)
     print(render(report, as_json=args.json))
-    # Non-zero on anything critical or high, so this can gate a deploy.
-    if report.worst in ("critical", "high"):
+    # Non-zero on *any* violation. The module promises to "exit non-zero when
+    # something is wrong", and exiting 0 below high contradicted that on real
+    # findings: two live organizations claiming one primary domain is graded
+    # medium and means the same company ships twice in every export.
+    # --fail-on narrows it for a caller that genuinely wants to tolerate some.
+    from app.ops.validate import SEVERITIES
+
+    threshold = SEVERITIES.index(args.fail_on)
+    if any(SEVERITIES.index(v.severity) <= threshold for v in report.violations):
         return 1
     return 0
 
@@ -454,6 +461,10 @@ def main(argv: list[str] | None = None) -> int:
 
     val = sub.add_parser("validate", help="run data-quality invariants against the database")
     val.add_argument("--json", action="store_true", help="machine-readable output")
+    val.add_argument(
+        "--fail-on", default="low", choices=["critical", "high", "medium", "low"],
+        help="exit non-zero at this severity or worse (default: any violation)",
+    )
     val.set_defaults(func=cmd_validate)
 
     cov = sub.add_parser("coverage", help="field-level coverage over the buyer corpus")

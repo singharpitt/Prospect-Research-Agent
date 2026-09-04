@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Literal, Literal
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -35,7 +35,11 @@ from app.models.prospect import Prospect
 #: Past this, a record presented as current is misleading.
 STALE_AFTER = timedelta(days=180)
 
-Severity = str  # critical | high | medium | low
+#: A Literal rather than a bare str: a typo like "criticial" sorted last in the
+#: ordering and matched none of the four names `worst` knows, so a report could
+#: come back not-ok with a worst severity of None and exit 0.
+Severity = Literal["critical", "high", "medium", "low"]
+SEVERITIES: tuple[Severity, ...] = ("critical", "high", "medium", "low")
 
 
 @dataclass
@@ -68,7 +72,7 @@ class Report:
 
     @property
     def worst(self) -> Severity | None:
-        for level in ("critical", "high", "medium", "low"):
+        for level in SEVERITIES:
             if any(v.severity == level for v in self.violations):
                 return level
         return None
@@ -86,6 +90,9 @@ CHECKS: list[Callable[[Session], Violation | None]] = []
 
 
 def check(name: str, severity: Severity):
+    if severity not in SEVERITIES:  # pragma: no cover - a typo must not ship
+        raise ValueError(f"unknown severity {severity!r}; expected one of {SEVERITIES}")
+
     def wrap(fn: Callable[[Session], tuple[int, list[str]] | None]):
         def run(session: Session) -> Violation | None:
             result = fn(session)
@@ -243,14 +250,31 @@ def _orphaned_evidence(session: Session):
         select(Evidence.id, Evidence.attribute)
         .join(Organization, Organization.id == Evidence.organization_id, isouter=True)
         .where(Evidence.organization_id.is_not(None), Organization.id.is_(None))
-        .limit(20)
     ).all()
-    return len(rows), [f"{r.attribute} ({r.id})" for r in rows]
+    # Not limited: a count that stops at twenty under-reports by orders of
+    # magnitude and makes the finding look small. Only the examples are capped.
+    return len(rows), [f"{r.attribute} ({r.id})" for r in rows[:20]]
 
 
 # ---------------------------------------------------------------------------
 # Entity integrity
 # ---------------------------------------------------------------------------
+
+
+#: Invariants the schema already makes impossible. They are kept as a second
+#: line — a dropped constraint, a manual edit, a future migration — and are
+#: honestly labelled, because claiming a test for something that cannot be
+#: constructed would be claiming a sensor that has never been triggered.
+#: `test_validate.py` asserts the guarding constraint still exists instead, so
+#: removing it makes these load-bearing and fails a test on the way.
+SCHEMA_GUARDED = frozenset(
+    {
+        "one_prospect_per_person",
+        "evidence_is_attached_to_something",
+        "surface_belongs_to_a_live_person",
+        "verified_domain_belongs_to_its_organization",
+    }
+)
 
 
 @check("one_prospect_per_person", "critical")
@@ -431,8 +455,7 @@ def validate(session: Session) -> Report:
         violation = run(session)
         if violation is not None:
             report.violations.append(violation)
-    order = {"critical": 0, "high": 1, "medium": 2, "low": 3}
-    report.violations.sort(key=lambda v: order.get(v.severity, 9))
+    report.violations.sort(key=lambda v: SEVERITIES.index(v.severity))
     return report
 
 

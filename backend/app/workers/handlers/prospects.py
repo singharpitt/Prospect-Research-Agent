@@ -54,10 +54,17 @@ def evaluate_prospects(session: Session, job: Job) -> dict[str, Any]:
     elif organization_id:
         people = list(
             session.execute(
-                select(Person).where(
+                select(Person)
+                .where(
                     Person.organization_id == uuid.UUID(str(organization_id)),
                     Person.buyer_tier != BuyerTier.NON_BUYER,
                 )
+                # A stable order matters because each person is locked in turn:
+                # two workers walking the same organization in different orders
+                # can take the locks in opposite sequences and deadlock, and a
+                # person-scoped job blocked behind them hits the statement
+                # timeout. Ordering makes the sequence identical for everyone.
+                .order_by(Person.id)
             ).scalars().all()
         )
     else:
@@ -85,24 +92,24 @@ def _evaluate_person(session: Session, person: Person) -> ProspectStatus:
     if organization is None:  # pragma: no cover - defensive
         return ProspectStatus.REJECTED
 
+    # Taken *before* the reads it protects. Held after them, it prevented the
+    # duplicate insert and nothing else: two workers could each compute a
+    # verdict from the same pre-lock snapshot, and the one that committed
+    # second would write its stale judgement over a fresher one — including
+    # over an acceptance made from an address it had not seen. The lock is
+    # transaction-scoped, so the commit or rollback releases it with no
+    # explicit unlock, and the unique constraint remains the last boundary
+    # rather than the first.
+    session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"prospect:{person.id}"},
+    )
+
     candidate = _gather(session, person, organization)
     result = evaluate_acceptance(candidate)
     now = datetime.now(timezone.utc)
 
     email = _best_email(session, person)
-
-    # Serialise evaluations of the same person across workers. The canonical
-    # dedup key (app/jobq/keys.py) stops the common case of two jobs being
-    # queued for the same work, but a person can still be reached by an
-    # organization-scoped job and a person-scoped one at the same moment, and
-    # select-then-insert has a window between the two statements. The lock is
-    # transaction-scoped, so it is released by the commit or the rollback
-    # without any explicit unlock; the unique constraint stays as the last
-    # boundary rather than the first.
-    session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"prospect:{person.id}"},
-    )
 
     prospect = session.execute(
         select(Prospect).where(Prospect.person_id == person.id)

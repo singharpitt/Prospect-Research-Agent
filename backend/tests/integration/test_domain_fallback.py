@@ -29,8 +29,20 @@ pytestmark = pytest.mark.integration
 PUBLIC_IP = "93.184.216.34"
 
 
+_real_getaddrinfo = socket.getaddrinfo
+
+
 def _dns(host, port, *args, **kwargs):
-    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_IP, port or 443))]
+    """Resolve the hosts under test; leave everything else alone.
+
+    Patching socket.getaddrinfo globally and answering for *every* name means
+    the test also intercepts the database's own hostname, so a connection
+    opened while the patch is active goes to a public IP. The tests pass today
+    only because the pool is already warm.
+    """
+    if isinstance(host, str) and host.endswith("northwind.com"):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (PUBLIC_IP, port or 443))]
+    return _real_getaddrinfo(host, port, *args, **kwargs)
 
 
 def _route(host: str, path: str):
@@ -42,7 +54,10 @@ class TestEstablishedIsNotTheSameAsReachable:
         "status,expected",
         [
             ("verified", True),
-            ("verified_unconfirmed", True),
+            # Scored 0.5, below the bar to become a primary domain — so
+            # treating it as established stopped the www probe at the one
+            # outcome that leaves the organization with no usable domain.
+            ("verified_unconfirmed", False),
             ("verified_dns_only", True),
             ("http_404", False),
             ("http_500", False),
@@ -60,6 +75,7 @@ class TestEstablishedIsNotTheSameAsReachable:
         """Kept as a list so adding a status is a deliberate decision."""
         assert "http_404" not in ESTABLISHED_STATUSES
         assert "parked" not in ESTABLISHED_STATUSES
+        assert "verified_unconfirmed" not in ESTABLISHED_STATUSES
 
 
 def _organization(db, name="Northwind Analytics", hostname="northwind.com"):
@@ -85,7 +101,7 @@ def _verify(db, organization, hostname):
 
 class TestTheApexFailsAndWwwAnswers:
     @respx.mock
-    def test_a_404_at_the_apex_reaches_the_www_fallback(self, db, public_dns=None):
+    def test_a_404_at_the_apex_reaches_the_www_fallback(self, db):
         """The exact shape that was silently losing companies."""
         organization = _organization(db)
         with patch("socket.getaddrinfo", _dns):

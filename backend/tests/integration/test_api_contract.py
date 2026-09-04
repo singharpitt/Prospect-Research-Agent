@@ -25,12 +25,21 @@ from app.models.prospect import Prospect
 
 pytestmark = pytest.mark.integration
 
-def _frontend_root() -> Path:
-    """Where the frontend sources are, in the container or on the host."""
-    mounted = Path("/frontend-src")
-    if mounted.is_dir():
-        return mounted
-    return Path(__file__).resolve().parents[3] / "frontend" / "src"
+def _frontend_root() -> Path | None:
+    """Where the frontend sources are, in the container or on the host.
+
+    Returns None rather than a path that does not exist. `rglob` on a missing
+    directory yields nothing instead of raising, so a wrong path here made both
+    substantive assertions below pass vacuously — the check was silently off in
+    every container without the bind mount, which is most of them.
+    """
+    for candidate in (
+        Path("/frontend-src"),
+        Path(__file__).resolve().parents[3] / "frontend" / "src",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return None
 
 
 FRONTEND = _frontend_root()
@@ -187,33 +196,46 @@ class TestTheFrontendAndBackendAgree:
     mistake into a failing test.
     """
 
+    #: The type parameter is optional: `api.post` is declared `<T,>(path)`, so
+    #: untyped is the ordinary spelling and requiring `<...>` skipped the entire
+    #: write surface — every source run/enable and host unban call.
+    CALL = re.compile(r"""api\.(?:get|post)\s*(?:<[^>]*>)?\s*\(\s*[`"']([^`"']+)""")
+
     @staticmethod
     def _frontend_paths() -> set[str]:
-        pattern = re.compile(r"""api\.(?:get|post)<[^>]*>\(\s*[`"']([^`"'$]+)""")
+        assert FRONTEND is not None, (
+            "frontend sources not found — this check cannot run, and passing "
+            "silently is how it stopped protecting anything"
+        )
         found: set[str] = set()
-        for file in FRONTEND.rglob("*.tsx"):
-            for match in pattern.finditer(file.read_text()):
-                found.add(match.group(1).split("?")[0].rstrip("/"))
-        for file in FRONTEND.rglob("*.ts"):
-            for match in pattern.finditer(file.read_text()):
-                found.add(match.group(1).split("?")[0].rstrip("/"))
+        for suffix in ("*.tsx", "*.ts"):
+            for file in FRONTEND.rglob(suffix):
+                for match in TestTheFrontendAndBackendAgree.CALL.finditer(file.read_text()):
+                    # An interpolated segment is a real segment. Truncating at
+                    # `${` collapsed /api/sources/${key}/enabled to
+                    # /api/sources, so a typo in the tail passed unnoticed.
+                    raw = re.sub(r"\$\{[^{}]*\}", "{}", match.group(1))
+                    # A nested template literal — `${x ? `?a=${y}` : ""}` — does
+                    # not reduce, so everything from that point is a query or a
+                    # branch rather than more path. Keep what is certainly path.
+                    raw = raw.split("${")[0]
+                    found.add(raw.split("?")[0].rstrip("/"))
         return found
+
+    @staticmethod
+    def _shape(path: str) -> str:
+        """Reduce a path to its shape, so {id} and {prospect_id} compare equal."""
+        return re.sub(r"\{[^}]*\}", "{}", path).rstrip("/")
 
     def test_the_frontend_asks_for_paths_that_exist(self, db):
         app, _, _ = _client(db)
         published = {
-            route.path.rstrip("/") for route in app.routes if hasattr(route, "path")
+            self._shape(route.path) for route in app.routes if hasattr(route, "path")
         }
-        # Templated routes such as /api/prospects/{prospect_id} are matched by
-        # prefix, since the frontend interpolates an id into them.
-        prefixes = {p.split("{")[0].rstrip("/") for p in published if "{" in p}
-
-        missing = []
-        for path in self._frontend_paths():
-            if path in published or any(path.startswith(p) for p in prefixes):
-                continue
-            missing.append(path)
-        assert not missing, f"frontend requests paths the API does not publish: {missing}"
+        missing = [p for p in self._frontend_paths() if self._shape(p) not in published]
+        assert not missing, (
+            f"frontend requests paths the API does not publish: {sorted(missing)}"
+        )
 
     def test_every_frontend_path_is_under_the_proxied_prefix(self):
         """Vite proxies only /api and /health; anything else silently gets HTML."""
@@ -223,8 +245,16 @@ class TestTheFrontendAndBackendAgree:
         ]
         assert not stray, f"paths outside the proxied prefix: {stray}"
 
-    def test_the_scanner_actually_finds_something(self):
-        """A scanner that matches nothing would pass both tests above."""
+    def test_the_scanner_sees_the_whole_call_surface(self):
+        """A scanner that matches nothing would pass both tests above.
+
+        The count is a floor rather than a spot check because coverage decays
+        quietly: the first version of this matched 8 of roughly 15 call sites
+        and its canary was satisfied at 5.
+        """
         paths = self._frontend_paths()
-        assert len(paths) >= 5, f"only found {paths} — the pattern has stopped matching"
+        assert len(paths) >= 12, f"only found {sorted(paths)} — coverage has decayed"
         assert "/api/stats" in paths
+        # Reads and writes both, and an interpolated path kept whole.
+        assert any("{}" in p for p in paths), "no templated path was captured"
+        assert any(p.startswith("/api/sources/") for p in paths), "writes not covered"

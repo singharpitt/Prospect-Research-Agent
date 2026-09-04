@@ -347,7 +347,22 @@ def export_prospects(
 
     from app.models.prospect import Prospect
 
+    # Validated here, not inside the generator. Once StreamingResponse has
+    # begun, the 200 and the Content-Disposition are already on the wire, so a
+    # failure downstream arrives as a *truncated CSV that opens cleanly* —
+    # measured: `?status=acepted` returned 200 with the header row and nothing
+    # else. A half-written export is worse than an error, because nothing
+    # downstream can tell it apart from a small one.
+    valid = {s.value for s in ProspectStatus}
     statuses = [s.strip() for s in status.split(",") if s.strip()]
+    unknown = [s for s in statuses if s not in valid]
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"unknown status {unknown}; expected any of {sorted(valid)}",
+        )
+    if not statuses:
+        raise HTTPException(status_code=422, detail="status must not be empty")
 
     # The response streams *after* FastAPI has unwound the dependency stack, so
     # the request-scoped session is already closed by the time the generator
@@ -358,30 +373,47 @@ def export_prospects(
     # than a global factory keeps the test override working.
     bind = db.get_bind()
 
-    #: Rows per round trip. Small enough that memory is bounded regardless of
-    #: `limit`, large enough that a 100k export is not 100k queries.
+    #: Rows per round trip. Small enough that memory is bounded, large enough
+    #: that a 100k export is not 100k queries.
     CHUNK = 500
 
-    def _page(session: SASession, offset: int) -> list[Prospect]:
-        return list(
-            session.execute(
-                select(Prospect)
+    # Membership is fixed in one short transaction, then the rows are fetched
+    # by id. OFFSET paging across independent transactions is not a snapshot:
+    # each chunk gets its own READ COMMITTED view while workers rewrite the
+    # confidence the ordering is built on, so a row whose score rises shifts
+    # every later row up one and the row at that boundary is never emitted,
+    # while a row whose score falls is emitted twice. A list of ids is a real
+    # membership snapshot and costs ~16 bytes each — 1.6 MB at the 100k cap.
+    with SASession(bind=bind) as ids_session:
+        ordered_ids = list(
+            ids_session.execute(
+                select(Prospect.id)
                 .where(
                     Prospect.status.in_(statuses),
                     Prospect.status != ProspectStatus.SUPPRESSED,
                     Prospect.confidence >= min_confidence,
                 )
-                # id is the tiebreaker: without it, rows sharing a confidence
-                # and a name could repeat or vanish across page boundaries.
+                # id is the final tiebreaker so the order is total: without it,
+                # rows sharing a confidence and a name have no defined order.
                 .order_by(
-                    Prospect.confidence.desc().nullslast(),
-                    Prospect.full_name,
-                    Prospect.id,
+                    Prospect.confidence.desc(), Prospect.full_name, Prospect.id
                 )
-                .offset(offset)
-                .limit(min(CHUNK, limit - offset))
+                .limit(limit)
             ).scalars()
         )
+
+    def _page(session: SASession, offset: int) -> list[Prospect]:
+        window = ordered_ids[offset : offset + CHUNK]
+        if not window:
+            return []
+        rows = {
+            row.id: row
+            for row in session.execute(
+                select(Prospect).where(Prospect.id.in_(window))
+            ).scalars()
+        }
+        # Preserve the snapshot's order, and skip anything deleted since.
+        return [rows[i] for i in window if i in rows]
 
     organization_cache: dict[Any, Organization] = {}
     person_cache: dict[Any, Person] = {}
@@ -395,12 +427,13 @@ def export_prospects(
         buffer.truncate(0)
 
         offset = 0
-        while offset < limit:
+        while offset < len(ordered_ids):
             session = SASession(bind=bind)
             try:
                 rows = _page(session, offset)
                 if not rows:
-                    return
+                    offset += CHUNK
+                    continue
                 for prospect in rows:
                     organization = organization_cache.get(prospect.organization_id)
                     if organization is None:
@@ -457,12 +490,13 @@ def export_prospects(
                     buffer.seek(0)
                     buffer.truncate(0)
 
-                offset += len(rows)
+                offset += CHUNK
             finally:
                 # Closed on every path, including the client hanging up
                 # mid-stream: an abandoned download must not strand a
                 # connection in the pool.
                 session.close()
+
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
     return StreamingResponse(

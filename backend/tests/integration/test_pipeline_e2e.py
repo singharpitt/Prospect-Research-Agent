@@ -493,6 +493,15 @@ class TestPipelineFailureHandling:
                     200, text=COMPANY_HTML, headers={"content-type": "text/html"}
                 )
             )
+            # A page that does not corroborate the company name scores 0.5,
+            # below the bar to represent it, so the www probe now runs rather
+            # than stopping there. Nothing is served on www here.
+            route("www.northwind-analytics.com", "/robots.txt").mock(
+                return_value=httpx.Response(404)
+            )
+            route("www.northwind-analytics.com", "/").mock(
+                side_effect=httpx.ConnectError("no such host")
+            )
 
             enqueue(db, "source.discover", {"source_id": str(source.id)})
             db.commit()

@@ -45,11 +45,25 @@ DEFAULT_MAX_REDIRECTS = 5
 
 
 class FetchError(Exception):
-    """A fetch failed. ``permanent`` decides whether the job may retry."""
+    """A fetch failed. ``permanent`` decides whether the job may retry.
 
-    def __init__(self, message: str, *, permanent: bool = False, status: int | None = None):
+    ``retry_after`` says *when*, for the case that is neither "try again now"
+    nor "never": a host in cooldown will answer perfectly well once the
+    cooldown expires, and a job that gives up in the meantime is lost for a
+    reason that fixes itself.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        permanent: bool = False,
+        status: int | None = None,
+        retry_after: "datetime | None" = None,
+    ):
         self.permanent = permanent
         self.status = status
+        self.retry_after = retry_after
         super().__init__(message)
 
 
@@ -351,7 +365,17 @@ def _reserve(session: Session, hostname: str) -> float:
         return wait
     except politeness.HostBlocked as exc:
         session.rollback()
-        raise FetchError(f"host unavailable: {exc.reason}", permanent=True) from exc
+        # A cooldown is temporary and says exactly when it ends, so the job
+        # waits rather than dying. Treating it as permanent turned a host's
+        # ten-minute outage into the permanent loss of every queued job for
+        # that host — and counting 5xx as failures, which is correct, is what
+        # made a transient outage able to reach the cooldown threshold at all.
+        # Only a ban, which has no expiry, is permanent.
+        raise FetchError(
+            f"host unavailable: {exc.reason}",
+            permanent=exc.retry_after is None,
+            retry_after=exc.retry_after,
+        ) from exc
     except Exception:
         session.rollback()
         raise

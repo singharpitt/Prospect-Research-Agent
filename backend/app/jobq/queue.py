@@ -93,17 +93,32 @@ def enqueue(
 
     # Matches the partial unique index uq_jobs_dedup_outstanding. The index
     # predicate must be repeated here for PostgreSQL to infer the right index.
+    insert = pg_insert(Job).values(**values)
     stmt = (
-        pg_insert(Job)
-        .values(**values)
-        .on_conflict_do_nothing(
+        insert
+        # Not DO NOTHING. The queue claims in descending priority, and a
+        # duplicate request is often the *more* urgent one: three stages
+        # enqueue an organization's evaluation at different priorities, and
+        # whichever arrived first pinned the row — so a high-ICP company could
+        # sit behind low-value work because buyer discovery happened to insert
+        # it a second earlier. The row keeps the best priority anyone asked for,
+        # and an earlier run_after so an urgent duplicate is not made to wait.
+        .on_conflict_do_update(
             index_elements=[Job.dedup_key],
-            index_where=text("dedup_key IS NOT NULL AND status IN ('pending','running')"),
+            # Must match uq_jobs_dedup_outstanding exactly — PostgreSQL refuses
+            # an ON CONFLICT whose predicate names no index, which is how the
+            # two are kept from drifting apart. Pending only: a running job has
+            # already read its inputs, so a later request is new work.
+            index_where=text("dedup_key IS NOT NULL AND status = 'pending'"),
+            set_={
+                "priority": func.greatest(Job.priority, insert.excluded.priority),
+                "run_after": func.least(Job.run_after, insert.excluded.run_after),
+            },
         )
         .returning(Job.id)
     )
     result = session.execute(stmt).scalar_one_or_none()
-    if result is None:
+    if result is None:  # pragma: no cover - DO UPDATE always returns a row
         log.debug("job.enqueue.deduplicated", job_type=job_type, dedup_key=dedup_key)
     return result
 

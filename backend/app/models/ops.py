@@ -102,7 +102,16 @@ class Job(Base, TimestampMixin):
             "uq_jobs_dedup_outstanding",
             "dedup_key",
             unique=True,
-            postgresql_where=text("dedup_key IS NOT NULL AND status IN ('pending','running')"),
+            # Pending only, deliberately. Deduplication means "this work is
+            # already queued and has not started"; once a job is *running* it
+            # has already read its inputs, so a later request represents data
+            # it cannot have seen. Suppressing against a running job silently
+            # dropped exactly the follow-ups that matter: contact acquisition
+            # finding a deliverable address while an evaluation was mid-flight
+            # left every buyer at that organization reported unreachable with
+            # the address sitting on disk. Doing the work twice is cheap;
+            # not doing it is invisible.
+            postgresql_where=text("dedup_key IS NOT NULL AND status = 'pending'"),
         ),
         Index("ix_jobs_type_status", "job_type", "status"),
     )

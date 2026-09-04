@@ -354,34 +354,46 @@ class TestTransientFailuresAreCounted:
     """
 
     @staticmethod
-    def _health(db, hostname="good.example"):
+    def _health(reader, hostname="good.example"):
+        """Read politeness state through an *independent* session.
+
+        Reading it back through the same session proves nothing: the fixture
+        uses expire_on_commit=False and fetch() mutates the very instance in
+        that session's identity map, so the assertion reads memory and passes
+        even if nothing was ever committed. Verified — removing the commit from
+        `_record_failure` left all of these green. The property being asserted
+        is durability ("politeness state must survive even when the surrounding
+        job later fails and rolls back", http.py), so it has to be read from
+        the database by someone else.
+        """
         from sqlalchemy import select
 
         from app.models.ops import HostHealth
 
-        return db.execute(
+        reader.rollback()  # start a fresh snapshot rather than reusing one
+        return reader.execute(
             select(HostHealth).where(HostHealth.hostname == hostname)
         ).scalar_one_or_none()
 
     @respx.mock
-    def test_a_503_does_not_reset_the_failure_counter(self, db, public_dns):
+    def test_a_503_does_not_reset_the_failure_counter(self, db, second_db, public_dns):
         route("good.example", "/a").mock(return_value=httpx.Response(200, text="ok"))
         route("good.example", "/b").mock(return_value=httpx.Response(503))
 
         fetch(db, "https://good.example/a", check_robots=False)
-        db.commit()
-        assert self._health(db).consecutive_failures == 0
+        db.rollback()  # the surrounding job fails; politeness must survive
+        assert self._health(second_db).consecutive_failures == 0
 
         for _ in range(2):
             with pytest.raises(FetchError):
                 fetch(db, "https://good.example/b", check_robots=False)
-        db.commit()
+        db.rollback()  # the surrounding job fails; politeness must survive
 
-        health = self._health(db)
+        health = self._health(second_db)
         assert health.consecutive_failures == 2, "a 503 must count as a failure"
 
     @respx.mock
-    def test_recovery_resets_the_counter(self, db, public_dns):
+    def test_recovery_resets_the_counter(self, db, second_db, public_dns):
         """success -> 503 -> 503 -> success: state clears only on real success."""
         route("good.example", "/ok").mock(return_value=httpx.Response(200, text="ok"))
         route("good.example", "/bad").mock(return_value=httpx.Response(503))
@@ -390,29 +402,29 @@ class TestTransientFailuresAreCounted:
         for _ in range(2):
             with pytest.raises(FetchError):
                 fetch(db, "https://good.example/bad", check_robots=False)
-        db.commit()
-        assert self._health(db).consecutive_failures == 2
+        db.rollback()  # the surrounding job fails; politeness must survive
+        assert self._health(second_db).consecutive_failures == 2
 
         fetch(db, "https://good.example/ok", check_robots=False)
-        db.commit()
-        assert self._health(db).consecutive_failures == 0
+        db.rollback()  # the surrounding job fails; politeness must survive
+        assert self._health(second_db).consecutive_failures == 0
 
     @respx.mock
     @pytest.mark.parametrize("status", [500, 502, 503, 504])
-    def test_every_transient_status_is_treated_alike(self, db, public_dns, status):
+    def test_every_transient_status_is_treated_alike(self, db, second_db, public_dns, status):
         route("good.example", f"/s{status}").mock(return_value=httpx.Response(status))
         with pytest.raises(FetchError) as excinfo:
             fetch(db, f"https://good.example/s{status}", check_robots=False)
-        db.commit()
+        db.rollback()  # the surrounding job fails; politeness must survive
 
         # Transient, so retryable — not marked permanent like a 403.
         assert excinfo.value.permanent is False
-        assert self._health(db).consecutive_failures >= 1
+        assert self._health(second_db).consecutive_failures >= 1
 
     @respx.mock
-    def test_a_200_is_still_a_success(self, db, public_dns):
+    def test_a_200_is_still_a_success(self, db, second_db, public_dns):
         route("good.example", "/fine").mock(return_value=httpx.Response(200, text="fine"))
         result = fetch(db, "https://good.example/fine", check_robots=False)
-        db.commit()
+        db.rollback()  # the surrounding job fails; politeness must survive
         assert result.ok
-        assert self._health(db).consecutive_failures == 0
+        assert self._health(second_db).consecutive_failures == 0

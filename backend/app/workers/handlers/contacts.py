@@ -121,7 +121,7 @@ def acquire_contact(session: Session, job: Job) -> dict[str, Any]:
     for organization in {p.organization_id for p in people}:
         enqueue(
             session, "email.infer", {"organization_id": str(organization)},
-            priority=55.0, dedup_key=f"email.infer:after-contact:{organization}",
+            priority=55.0, dedup_key=job_keys.infer_emails(organization),
         )
         enqueue(
             session, "prospect.evaluate", {"organization_id": str(organization)},

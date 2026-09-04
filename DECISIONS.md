@@ -985,3 +985,79 @@ error and none failed a unit test.
 worse than none — it is a green light with no sensor behind it — so
 `tests/integration/test_validate.py` breaks each rule deliberately and asserts
 the violation is reported, with the offending rows named.
+
+## D-045 — A cooldown is a wait, not a death sentence
+
+**Decision.** `FetchError` carries `retry_after`, and a host in cooldown makes a
+job retry at that time rather than die.
+
+**Why.** Counting 5xx as failures (D-043) was right and made a second defect
+reachable: five transient failures put a host in cooldown, `_reserve` raised
+`permanent=True`, and the runner turned that into `JobStatus.DEAD`. A site
+answering 503 for ten minutes would have permanently discarded every queued
+`domain.verify`, `buyer.discover` and `contact.acquire` job for it. Only a ban,
+which has no expiry, is permanent.
+
+**The pattern worth noticing:** the fix for one silent defect created a worse
+one, and the tests written alongside it drove only two failures — one short of
+the threshold that triggers it.
+
+## D-046 — Deduplication is "queued and not started"
+
+**Decision.** `uq_jobs_dedup_outstanding` covers `pending` only, and a duplicate
+raises the queued job's priority rather than being dropped.
+
+**Why.** The index had covered `running` too. Once a job starts it has already
+read its inputs, so a request arriving afterwards represents data it cannot have
+seen — and suppressing it dropped exactly the follow-ups that matter: contact
+acquisition finding a deliverable address mid-evaluation left every buyer at
+that organization reported unreachable with the address sitting on disk. Doing
+the work twice is cheap; not doing it is invisible.
+
+`ON CONFLICT DO NOTHING` also pinned each organization's evaluation to whichever
+priority its first producer used, so a high-ICP company could queue behind
+low-value work. The row now keeps the best priority anyone asked for.
+
+## D-047 — Established is a judgement the caller makes
+
+**Decision.** `ESTABLISHED_STATUSES` excludes `verified_unconfirmed`.
+
+**Why.** It is scored 0.5, below `PRIMARY_DOMAIN_MIN_CONFIDENCE`, so it can
+never become a primary domain — and treating it as established stopped the www
+probe at exactly the outcome that leaves the organization without a usable
+domain. The ICP gate then declines a company whose real, corroborated site was
+one request away: the same "company lost for good" ending the fallback fix was
+written to prevent, reached by another route.
+
+Two more came out of the same area. The www probe's politeness reservation can
+roll the transaction back, which would have discarded the apex probe's evidence
+and stored document while leaving its verdict to be committed with no provenance
+— so the apex is committed before the network is touched again. And restoring
+four hand-picked fields after a failed www probe committed a row that was half
+one probe and half the other; the committed state is now read back instead.
+
+## D-048 — A test that cannot fail is not a test
+
+**Decision.** Assertions about durability read through an independent session;
+the frontend scanner fails loudly when it cannot find the sources; checks the
+schema makes unfireable are labelled and assert their guard instead.
+
+**Why.** Three of this round's own tests proved nothing.
+
+The transient-failure tests read politeness state back through the same session
+that wrote it — with `expire_on_commit=False`, that reads memory, and removing
+the commit under test left all seven green. They now let the surrounding job
+roll back and read through `second_db`, which is the property being claimed;
+verified by removing the commit and watching them fail.
+
+The frontend agreement scan resolved to a directory that does not exist outside
+one container, and `rglob` on a missing directory yields nothing rather than
+raising — so both assertions passed vacuously. Its regex also required a type
+parameter, missing every untyped `api.post` and therefore the whole write
+surface, and truncated at `${`, collapsing `/api/sources/${key}/enabled` to
+`/api/sources`. 8 call sites became 12.
+
+Four invariants cannot be made to fire because a unique constraint and three
+cascading foreign keys make their bad states unconstructable. Claiming a test
+for them was wrong. They now assert that the guard still exists, so removing it
+makes them load-bearing and fails a test on the way past.

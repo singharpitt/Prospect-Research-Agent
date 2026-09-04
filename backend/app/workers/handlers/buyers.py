@@ -299,7 +299,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
             "email.infer",
             {"organization_id": str(organization.id)},
             priority=organization.priority_score,
-            dedup_key=f"email.infer:{organization.id}",
+            dedup_key=job_keys.infer_emails(organization.id),
         )
         # Person-level contact acquisition: the strategy waterfall that looks
         # for a way to reach each buyer specifically, rather than a company

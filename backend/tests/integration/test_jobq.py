@@ -7,7 +7,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.jobq import queue as q
 from app.models.base import JobStatus
@@ -40,8 +40,13 @@ class TestEnqueue:
         db.commit()
 
         assert first is not None
-        assert second is None, "a duplicate enqueue must not create a second crawl"
-        assert db.execute(select(Job)).scalars().all().__len__() == 1
+        # The invariant is one row, not a None return. A duplicate now returns
+        # the id of the row it merged into, which is more useful to a caller
+        # than None and lets the queued job take the better priority.
+        assert second == first, "a duplicate must reuse the queued job"
+        assert db.execute(select(Job)).scalars().all().__len__() == 1, (
+            "a duplicate enqueue must not create a second crawl"
+        )
 
     def test_dedup_key_is_reusable_once_the_job_finishes(self, db, worker_id):
         """Otherwise a URL could only ever be fetched once, defeating refresh."""
@@ -279,3 +284,63 @@ class TestOperations:
         db.commit()
         remaining = db.execute(select(Job)).scalars().all()
         assert len(remaining) == 1 and remaining[0].status == JobStatus.DEAD
+
+
+class TestDeduplicationSemantics:
+    """Dedup means "already queued and not started", not "already exists".
+
+    Collapsing three prospect.evaluate keys into one canonical key made the
+    distinction load-bearing: the index had covered running jobs too, so a
+    follow-up enqueued while an evaluation was mid-flight was silently dropped
+    — and that evaluation had already read its inputs, so contacts found a
+    moment later were never acted on.
+    """
+
+    def test_a_duplicate_while_pending_is_suppressed(self, db):
+        first = q.enqueue(db, "demo.work", {}, dedup_key="k:1")
+        second = q.enqueue(db, "demo.work", {}, dedup_key="k:1")
+        db.commit()
+
+        assert first is not None
+        assert second == first, "a second request must reuse the queued row"
+        assert db.execute(
+            select(func.count(Job.id)).where(Job.job_type == "demo.work")
+        ).scalar_one() == 1
+
+    def test_a_follow_up_while_running_is_allowed(self, db):
+        q.enqueue(db, "demo.work", {}, dedup_key="k:1")
+        db.commit()
+        claimed = q.claim(db, worker_id="w1", job_types=["demo.work"], limit=1)
+        db.commit()
+        assert len(claimed) == 1
+
+        q.enqueue(db, "demo.work", {}, dedup_key="k:1")
+        db.commit()
+
+        pending = db.execute(
+            select(func.count(Job.id)).where(
+                Job.job_type == "demo.work", Job.status == "pending"
+            )
+        ).scalar_one()
+        assert pending == 1, (
+            "a request arriving after the work started must not be dropped — "
+            "the running job cannot have seen what prompted it"
+        )
+
+    def test_a_duplicate_raises_the_priority_rather_than_being_dropped(self, db):
+        """The queue claims in priority order, and the duplicate is often the
+        more urgent request. Whichever producer inserted first used to pin it."""
+        q.enqueue(db, "demo.work", {}, priority=10.0, dedup_key="k:1")
+        q.enqueue(db, "demo.work", {}, priority=90.0, dedup_key="k:1")
+        db.commit()
+
+        job = db.execute(select(Job).where(Job.job_type == "demo.work")).scalars().one()
+        assert job.priority == 90.0
+
+    def test_a_lower_priority_duplicate_does_not_demote(self, db):
+        q.enqueue(db, "demo.work", {}, priority=90.0, dedup_key="k:1")
+        q.enqueue(db, "demo.work", {}, priority=10.0, dedup_key="k:1")
+        db.commit()
+
+        job = db.execute(select(Job).where(Job.job_type == "demo.work")).scalars().one()
+        assert job.priority == 90.0

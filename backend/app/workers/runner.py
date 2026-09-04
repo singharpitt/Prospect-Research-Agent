@@ -257,7 +257,19 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - any handler failure is the
             # queue's business, not a reason to lose the worker thread.
             permanent = getattr(exc, "permanent", False)
-            self._fail(job_id, f"{type(exc).__name__}: {exc}", retry=not permanent)
+            # A host in cooldown told us when it will answer again. Waiting
+            # that long is the whole point of the cooldown; retrying sooner
+            # would be the hammering it exists to prevent.
+            until = getattr(exc, "retry_after", None)
+            delay = None
+            if until is not None:
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                delay = max(until - datetime.now(timezone.utc), timedelta(seconds=1))
+            self._fail(
+                job_id, f"{type(exc).__name__}: {exc}",
+                retry=not permanent, retry_after=delay,
+            )
             with self._counter_lock:
                 self.jobs_failed += 1
             log.warning(
@@ -270,10 +282,16 @@ class Worker:
             with self._in_flight_lock:
                 self._in_flight.discard(job_id)
 
-    def _fail(self, job_id: uuid.UUID, error: str, *, retry: bool) -> None:
+    def _fail(
+        self, job_id: uuid.UUID, error: str, *, retry: bool,
+        retry_after: timedelta | None = None,
+    ) -> None:
         try:
             with session_scope() as session:
-                fail(session, job_id, error, retry=retry, worker_id=self.worker_id)
+                fail(
+                    session, job_id, error, retry=retry,
+                    retry_after=retry_after, worker_id=self.worker_id,
+                )
         except Exception as exc:  # noqa: BLE001
             # If even recording the failure fails, the lease will expire and
             # the reaper will recover the job.
