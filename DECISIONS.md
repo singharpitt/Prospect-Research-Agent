@@ -1061,3 +1061,42 @@ Four invariants cannot be made to fire because a unique constraint and three
 cascading foreign keys make their bad states unconstructable. Claiming a test
 for them was wrong. They now assert that the guard still exists, so removing it
 makes them load-bearing and fails a test on the way past.
+
+## D-049 — The ICP score is currently an ATS-participation score
+
+**Decision.** Recorded, not yet fixed: 45 of the 100 ICP points
+(`weight_hiring_signal` 25 + `weight_function_fit` 20) are only obtainable from
+ATS job postings, so the score measures whether a company runs a public job
+board rather than whether it is worth pursuing.
+
+**Why.** Measured on the live corpus. All 35 `qualified` organizations produced
+zero accepted prospects. All six accepted prospects came from the three
+`active` organizations scoring 23–38, each scoring 0.0 on hiring_signal and 6.0
+of 20 on function_fit. Dropbox scores 81.8 and yields nothing; Clearleft scores
+38.3 and yields four.
+
+This is not a sourcing problem that a better source fixes — it will actively
+suppress any new source whose companies do not publish job postings, which is
+precisely the small practitioner-led shape that has produced every prospect the
+platform has. It is left unfixed deliberately: changing scoring and adding a
+source in the same step would make neither result attributable.
+
+## D-050 — A description is only the company's own if the page is
+
+**Decision.** Recorded, not fixed. `scoring.py` fills `organization.description`
+from the three *largest* `RawDocument` rows for that organization, which is
+whichever page happens to be biggest — not whichever page belongs to the
+company.
+
+**Why.** Second-hop pages are attached to the organization that led to them, so
+a founder's personal site and an unrelated third-party site sit under the same
+`organization_id` as the company's own homepage. Live result: Thoughtbot's
+description is Twitch's, and Clearleft's is Adactio's. The stored provenance
+then reads `"the company's own meta description"` — the record asserts as fact
+something that is false, which is worse than the empty field it replaced.
+
+Two of 43 organizations are wrong today; seven have foreign hosts attached and
+could be. None of the 22 live invariants detect it, because every one of them
+checks that a populated field *has* provenance, not that the provenance is
+true. Selection must be restricted to documents whose host matches the
+organization's primary domain.
