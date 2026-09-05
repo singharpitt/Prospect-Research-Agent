@@ -481,3 +481,148 @@ class TestJobTitlesAreNotPeople:
         from app.extraction.people import looks_like_person_name
 
         assert looks_like_person_name(name) is True
+
+
+class TestACompanyQuotingItsOwnOwner:
+    """A narrow exemption to testimonial suppression, and its limits.
+
+    A quote credit normally names somebody at another company, so quotation
+    context deletes the candidate. A small agency also quotes *itself*:
+    r-design.co.uk carries "Dave Richmond: Owner & Creative Director" in a
+    blockquote footer, and he is the founder of the company whose page it is.
+
+    The exemption requires all three of: name and title stated in one element,
+    no other employer named, and an *ownership*-level title. A quoted customer
+    fails the third, which is what keeps the general guard intact.
+    """
+
+    @staticmethod
+    def _quote(credit, org, url="https://agency.com/about"):
+        from app.extraction.people import extract_people_with_stats
+
+        html = (
+            "<html><body><blockquote><p>Some words about the work.</p>"
+            f"<footer>{credit}</footer></blockquote></body></html>"
+        )
+        people, _ = extract_people_with_stats(html, source_url=url, organization_name=org)
+        return [(p.full_name, p.title) for p in people]
+
+    def test_the_live_case_is_recovered(self):
+        assert self._quote(
+            "Dave Richmond: Owner &amp; Creative Director", "R Design",
+            "https://r-design.co.uk/people/",
+        ) == [("Dave Richmond", "Owner & Creative Director")]
+
+    @pytest.mark.parametrize(
+        "title",
+        ["Owner", "Founder", "Co-Founder", "Owner &amp; Creative Director",
+         "Founder and Managing Partner"],
+    )
+    def test_ownership_titles_are_exempt(self, title):
+        assert self._quote(f"Dave Richmond: {title}", "R Design")
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            # A quoted customer is credited with their own ordinary job.
+            "VP Marketing", "Head of Marketing", "Chief Executive Officer",
+            "Managing Director", "Chief Technology Officer", "Marketing Director",
+        ],
+    )
+    def test_a_quoted_customer_is_still_rejected(self, title):
+        assert self._quote(f"Jane Client: {title}", "Agency") == []
+
+    def test_a_named_other_employer_is_still_rejected(self):
+        # The employer check runs first and is untouched by the exemption.
+        assert self._quote("Jane Client: Founder, Globex Industries", "Agency") == []
+
+    def test_a_quote_without_a_paired_title_is_still_rejected(self):
+        from app.extraction.people import extract_people_with_stats
+
+        html = (
+            "<html><body><blockquote><p>Great work.</p>"
+            "<footer><span>Jane Client</span><span>Founder</span></footer>"
+            "</blockquote></body></html>"
+        )
+        people, _ = extract_people_with_stats(
+            html, source_url="https://agency.com/", organization_name="Agency"
+        )
+        assert [p.full_name for p in people] == []
+
+
+class TestFabricatedBuyersFromPageFurniture:
+    """Three live fabrications, each fixed by context rather than a blacklist.
+
+    All three passed `looks_like_person_name` -- they are correctly-shaped
+    capitalised strings -- so the fix has to come from what surrounds them.
+    """
+
+    def test_an_imprint_label_is_not_a_person(self):
+        # Getsafe: "<strong>Managing Directors</strong>: Christian Wiens …
+        # <strong>VAT ID No</strong>.: DE29 4955 956". The real directors sit in
+        # plain text, so proximity walked past them to the next bold element.
+        from app.extraction.people import extract_people_with_stats
+
+        html = (
+            "<p><strong>Managing Directors</strong>: Christian Wiens, Marius Simon<br/>"
+            "<strong>Commercial register</strong>: Mannheim Local Court HRB 725674<br/>"
+            "<strong>VAT ID No</strong>.: DE29 4955 956</p>"
+        )
+        people, _ = extract_people_with_stats(
+            html, source_url="https://x.de/imprint", organization_name="Getsafe"
+        )
+        assert "VAT ID No" not in [p.full_name for p in people]
+
+    @pytest.mark.parametrize(
+        "label", ["VAT ID No", "Commercial register", "Registered office", "Company No"]
+    )
+    def test_the_rule_is_the_colon_not_the_words(self, label):
+        # Structural, so it holds for labels nobody has seen yet.
+        from app.extraction.people import _is_a_field_label
+        from selectolax.parser import HTMLParser
+
+        tree = HTMLParser(f"<p><strong>{label}</strong>: some value</p>")
+        assert _is_a_field_label(tree.css_first("strong")) is True
+
+    def test_a_name_followed_by_a_colon_is_not_treated_as_a_label(self):
+        # "Dave Richmond: Owner & Creative Director" -- the colon belongs to the
+        # pair split, and the element is the value, not a label for one.
+        from app.extraction.people import extract_people_with_stats
+
+        html = "<footer>Dave Richmond: Owner &amp; Creative Director</footer>"
+        people, _ = extract_people_with_stats(
+            html, source_url="https://r-design.co.uk/", organization_name="R Design"
+        )
+        assert [p.full_name for p in people] == ["Dave Richmond"]
+
+    def test_prose_that_swallowed_the_page_is_not_a_title(self):
+        # Osborne Pike's portfolio: a client name with the surrounding marketing
+        # copy captured as their title.
+        from app.extraction.people import extract_people_with_stats
+
+        html = (
+            "<div>FrieslandCampina Ingredients, Biotis See more work "
+            "A true partner who understood the brief</div>"
+        )
+        people, _ = extract_people_with_stats(
+            html, source_url="https://osbornepike.co.uk/", organization_name="Osborne Pike Ltd"
+        )
+        assert people == []
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Co-founder & CEO", "Head of Events", "Head of Experience Design",
+            "Managing Director", "Owner & Creative Director", "Cofounder",
+            "Chief Financial Officer", "Head of Leading Design",
+        ],
+    )
+    def test_every_real_title_in_the_corpus_survives_the_cap(self, title):
+        from app.extraction.people import extract_people_with_stats
+
+        people, _ = extract_people_with_stats(
+            f"<p>Jane Smith, {title}</p>",
+            source_url="https://agency.com/",
+            organization_name="Agency",
+        )
+        assert [p.full_name for p in people] == ["Jane Smith"]

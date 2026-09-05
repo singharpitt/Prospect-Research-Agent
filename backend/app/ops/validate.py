@@ -591,6 +591,46 @@ def _person_is_not_a_job_title(session: Session):
     return len(offenders), offenders
 
 
+@check("contactability_recomputes_to_its_stored_value", "high")
+def _contactability_agrees_with_its_inputs(session: Session):
+    """A derived label must still agree with the fields it was derived from.
+
+    ``COMPANY_ONLY`` is impossible unless the organization actually publishes a
+    mailbox or a number, and ``NONE`` is wrong the moment one appears. Three
+    Airbnb buyers were stored ``company_only`` while Airbnb had neither -- the
+    label claimed a route that did not exist, and outlived the inputs that once
+    justified it (D-060).
+
+    The person-level states are asserted only in the direction that can be
+    checked from the prospect row: a stored ``PERSON_EMAIL`` must have an
+    address on it. ``PERSON_CONTACT`` rests on surfaces held elsewhere and is
+    left to the acceptance path, which is the only place that sees them.
+    """
+    offenders = []
+    rows = session.execute(
+        select(
+            Prospect.full_name,
+            Prospect.contactability,
+            Prospect.email_address,
+            Organization.contact_email,
+            Organization.phone,
+        ).join(Organization, Organization.id == Prospect.organization_id)
+    ).all()
+
+    for name, state, person_email, org_email, org_phone in rows:
+        company_reachable = bool(org_email or org_phone)
+        value = str(getattr(state, "value", state))
+
+        if value == "company_only" and not company_reachable:
+            offenders.append(f"{name}: company_only but the organization has no email or phone")
+        elif value == "none" and company_reachable:
+            offenders.append(f"{name}: none but the organization publishes a contact")
+        elif value == "person_email" and not person_email:
+            offenders.append(f"{name}: person_email but no address is stored")
+
+    return len(offenders), offenders
+
+
 def validate(session: Session) -> Report:
     """Run every invariant against this database."""
     report = Report()

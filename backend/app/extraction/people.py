@@ -329,13 +329,59 @@ def extract_people_with_stats(
         for key, candidate in list(candidates.items()):
             employer = names_a_different_employer(candidate.title, organization_name)
             quoted = candidate.extras.get("in_quotation_context")
-            if employer or quoted:
+            if employer or (quoted and not _company_quoting_its_own_person(candidate)):
                 stats.third_party_credits += 1
                 del candidates[key]
 
     stats.buyer_titles = len(candidates)
     stats.people_named = len(candidates)
     return list(candidates.values()), stats
+
+
+def _company_quoting_its_own_person(candidate: BuyerCandidate) -> bool:
+    """A quote credit that is the company naming its own owner, not a customer.
+
+    A testimonial credits somebody at another company, which is why quotation
+    context deletes a candidate outright. A small agency also quotes *itself* --
+    r-design.co.uk carries "Dave Richmond: Owner & Creative Director" in a
+    blockquote footer, and he is the founder of the company whose page it is.
+
+    Three conditions together, all of which a customer testimonial fails:
+
+    * the element states the name and the title in one string, so the
+      relationship is asserted rather than inferred from layout;
+    * the title names no other employer -- already checked by the caller, and
+      the reason this is safe;
+    * the title is *ownership* level. A quoted customer is credited with their
+      own job ("VP Marketing"); a company quoting itself in its own voice is
+      almost always the owner or founder speaking for the business.
+
+    The last condition is what keeps this narrow. It does not relax testimonial
+    suppression in general: a quoted "Head of Marketing" or "CTO" at any company
+    is still deleted, because that is the shape a customer credit takes.
+    """
+    if not candidate.extras.get("pair_in_one_element"):
+        return False
+    # Judge the title as it was written, not as it was normalised.
+    # `normalize_title` strips a trailing employer -- "Founder, Globex
+    # Industries" becomes "Founder" -- which was harmless while every quoted
+    # candidate was deleted, and stops being harmless the moment one is kept.
+    raw_title = str(candidate.extras.get("raw_title") or candidate.title or "")
+    if "," in raw_title:
+        return False
+    tier = getattr(candidate.classification, "tier", None)
+    if str(getattr(tier, "value", tier)) != "tier_1":
+        return False
+    return bool(_OWNERSHIP_TITLE.search(candidate.title or ""))
+
+
+#: Ownership-level words. Deliberately not every tier-1 title: a CEO or a
+#: Managing Director is routinely quoted *as a customer* in somebody else's
+#: testimonial, whereas an owner or founder quoted on their own company's site
+#: is speaking for that company.
+_OWNERSHIP_TITLE = re.compile(
+    r"\b(owner|founder|co-?founder|proprietor|principal)\b", re.IGNORECASE
+)
 
 
 def _key(candidate: BuyerCandidate) -> str:
@@ -489,8 +535,17 @@ def _from_dom(
         paired = _split_name_and_title(text)
         if paired is not None:
             pair_name, pair_title = paired
+            # Same discipline as the prose path: one buyer word anywhere in a
+            # long run classifies the whole run. Osborne Pike's portfolio reads
+            # "FrieslandCampina Ingredients, Biotis See more work A true partner
+            # who understood the brief" -- a client credit whose comma split
+            # into a plausible name and eleven words of marketing copy.
+            pair_title = _TRAILING_SENTENCE.split(pair_title, 1)[0].strip() or pair_title
             pair_classification = classify_title(pair_title)
-            if pair_classification.is_buyer:
+            if (
+                pair_classification.is_buyer
+                and len(pair_title.split()) <= _MAX_TITLE_WORDS_IN_PROSE
+            ):
                 if stats is not None:
                     stats.titles_seen += 1
                 found.append(
@@ -515,7 +570,13 @@ def _from_dom(
                         extras={
                             "in_quotation_context": _is_third_party_credit(
                                 node, pair_title, page_host
-                            )
+                            ),
+                            # The element stated both facts together, which the
+                            # own-person exemption requires.
+                            "pair_in_one_element": True,
+                            # Before normalisation, which strips a trailing
+                            # employer the exemption must still be able to see.
+                            "raw_title": pair_title,
                         },
                     )
                 )
@@ -568,6 +629,16 @@ def _from_dom(
 
 
 # Elements that mark a quotation or a credit rather than a staff listing.
+#: Longest a title may be when read out of flattened prose, after the trailing
+#: sentence is trimmed. Six rather than the observed four, so an unusually long
+#: but genuine title ("Head of Experience Design and Research") survives; the
+#: fabrications measured are eight and nine words with nothing to trim.
+_MAX_TITLE_WORDS_IN_PROSE = 6
+
+#: Where a captured title stops being a title. A full stop or the start of a
+#: new clause ends it; the rest is the sentence it was embedded in.
+_TRAILING_SENTENCE = re.compile(r"(?<=[a-z])\.\s+[A-Z]|\.\s*$|\s+See\s+(?:more|news)\b")
+
 _QUOTE_ANCESTORS = frozenset({"blockquote", "cite", "figure", "figcaption", "q"})
 
 # Class/attribute fragments that mark testimonial and social-proof widgets.
@@ -576,6 +647,12 @@ _QUOTE_ANCESTORS = frozenset({"blockquote", "cite", "figure", "figcaption", "q"}
 _QUOTE_CLASS_HINTS = (
     "testimonial", "quote", "review", "tweet", "social-proof", "socialproof",
     "customer-story", "case-study", "logos", "endorsement", "praise",
+    # A portfolio item names the *client*, by construction. Osborne Pike's
+    # homepage carries <div class="work__item--company">FrieslandCampina
+    # Ingredients, Biotis</div>, which was stored as a person with the
+    # surrounding marketing copy as their title.
+    "work__item", "work-item", "portfolio", "our-work", "project-card",
+    "client-logo", "clients",
 )
 
 # Domains that are where a quote lives rather than where a person works.
@@ -753,6 +830,32 @@ def _looks_like_a_role_label(text: str, node: Node) -> bool:
     return _find_name_near(node) is not None
 
 
+def _is_a_field_label(node: Node) -> bool:
+    """Is this element the *label* of a field rather than a value?
+
+    A statutory imprint is a run of "<strong>Label</strong>: value" pairs, and
+    several labels are shaped exactly like names. Getsafe's imprint reads
+    "<strong>Managing Directors</strong>: Christian Wiens, Marius Simon …
+    <strong>VAT ID No</strong>.: DE29 4955 956" -- the real directors sit in
+    plain text, so the proximity search walked past them to the next bold
+    element and stored **VAT ID No** as a person with the title "Managing
+    Director".
+
+    The signal is the punctuation that follows, not the words themselves: a
+    label is followed by a colon. This is a structural test rather than a
+    blacklist, so it holds for the German, Austrian and English imprints alike
+    and for labels nobody has seen yet.
+    """
+    following = node.next
+    while following is not None:
+        text = following.text() if following.tag == "-text" else following.text(deep=True)
+        text = (text or "").strip()
+        if text:
+            return text.startswith(":") or text.startswith(".:")
+        following = following.next
+    return False
+
+
 def _find_name_near(node: Node) -> str | None:
     """Look for a person's name in the relations that a team card actually uses.
 
@@ -766,7 +869,7 @@ def _find_name_near(node: Node) -> str | None:
     sibling = node.prev
     hops = 0
     while sibling is not None and hops < 4:
-        if sibling.tag != "-text":
+        if sibling.tag != "-text" and not _is_a_field_label(sibling):
             for text in (
                 _clean(sibling.text(deep=False)),
                 _clean(sibling.text(deep=True, separator=" ")),
@@ -782,7 +885,7 @@ def _find_name_near(node: Node) -> str | None:
         for child in parent.iter(include_text=False):
             if child is node:
                 continue
-            if child.tag not in _NAME_TAGS:
+            if child.tag not in _NAME_TAGS or _is_a_field_label(child):
                 continue
             text = _clean(child.text(deep=False))
             if looks_like_person_name(text):
@@ -793,6 +896,8 @@ def _find_name_near(node: Node) -> str | None:
     if grandparent is not None:
         for child in grandparent.traverse(include_text=False):
             if child.tag not in ("h1", "h2", "h3", "h4", "h5", "h6", "strong"):
+                continue
+            if _is_a_field_label(child):
                 continue
             text = _clean(child.text(deep=False))
             if looks_like_person_name(text):
@@ -873,6 +978,24 @@ def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCan
         name = tidy_person_name(_clean(match.group("name")))
         title = _clean(match.group("title"))
         if not looks_like_person_name(name):
+            continue
+
+        classification = classify_title(title)
+        if not classification.is_buyer:
+            continue
+
+        # This path reads flattened page text, so a capture routinely runs past
+        # the end of the title. Trim at the first sentence boundary before
+        # judging length: "Chief Technology Officer. The office is in New York"
+        # is a real title with a sentence stuck to it, and rejecting it outright
+        # loses a genuine buyer.
+        title = _TRAILING_SENTENCE.split(title, 1)[0].strip() or title
+
+        # What remains must still be short enough to be a title. A single buyer
+        # word anywhere in a long run is enough to classify it, which is how
+        # "Biotis See more work A true partner who" -- a portfolio credit for a
+        # client -- became somebody's job.
+        if len(title.split()) > _MAX_TITLE_WORDS_IN_PROSE:
             continue
 
         classification = classify_title(title)

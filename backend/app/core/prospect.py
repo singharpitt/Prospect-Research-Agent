@@ -525,16 +525,18 @@ def contactability(prospect: ProspectInput) -> Contactability:
     The order is strictly person-first. A company mailbox is only ever reported
     once every person-level route has been ruled out, and it is never promoted
     into one.
+
+    A postal address is deliberately **not** a contact route. It is a fact about
+    the company, not a way to reach anybody: nothing downstream can send to it,
+    and counting it promoted three Airbnb buyers to ``COMPANY_ONLY`` on the
+    strength of a stored "address" that was actually a press-release headline
+    (D-060). ``COMPANY_ONLY`` now means what it says -- a mailbox or a number.
     """
     if prospect.email_address and prospect.email_status != EmailStatus.ROLE_ACCOUNT:
         return Contactability.PERSON_EMAIL
     if prospect.personal_phone or prospect.booking_url or prospect.personal_site:
         return Contactability.PERSON_CONTACT
-    if (
-        prospect.organization_email
-        or prospect.organization_phone
-        or prospect.organization_address
-    ):
+    if prospect.organization_email or prospect.organization_phone:
         return Contactability.COMPANY_ONLY
     return Contactability.NONE
 

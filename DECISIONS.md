@@ -1351,3 +1351,79 @@ with an invariant asserting it recomputes to the stored value.
 The fourth disagreement is not a defect: Richard Rutter is `person_contact` on a
 non-email personal surface while his employer also publishes a company contact,
 and the stored label is the more precise of the two.
+
+## D-061 — A postal address is not a contact route
+
+**Decision.** `COMPANY_ONLY` requires a mailbox or a number.
+`organization_address` no longer counts, and an invariant asserts the derived
+label still recomputes to its stored value.
+
+**Why.** Three Airbnb buyers were stored `company_only` while Airbnb had neither
+a `contact_email` nor a `phone`. The label was justified solely by
+`headquarters_address` — which for Airbnb was not an address at all but a stored
+press-release headline, "Airbnb announces the Airbnb 2022 Summer Release".
+
+Two errors compounded. An address cannot be sent to, so counting it as a contact
+route made `COMPANY_ONLY` mean something weaker than it claims; and the derived
+label then outlived the inputs that had justified it, which is the same class as
+a description asserting it came from the company's own page while holding
+another company's text (D-050). Asana is the honest version of the same shape: a
+real postal address and still no way to reach anybody.
+
+The new invariant is load-bearing — removing an organization's email and phone
+makes it fire.
+
+## D-062 — A company may quote its own owner
+
+**Decision.** A quote credit is exempt from testimonial suppression when the
+element states name and title together, names no other employer, and the title
+is ownership-level (owner, founder, co-founder, proprietor, principal).
+
+**Why.** `r-design.co.uk/people/` carries "Dave Richmond: Owner & Creative
+Director" in a `<blockquote><footer>`, and he is the founder of the company
+whose page it is. Quotation context deleted him outright, because a credit
+normally names somebody at *another* company.
+
+The exemption is deliberately narrow. A quoted customer is credited with their
+own ordinary job — "VP Marketing", "Head of Marketing", and routinely "Chief
+Executive Officer" — so tier alone is not enough; only ownership words qualify.
+Measured across all 42 zero-buyer qualified organizations, it recovers exactly
+**one** buyer. It is recorded as a one-organization fix rather than a
+breakthrough, and it does not weaken the general guard: quoted VPs, CEOs and
+CTOs are all still rejected.
+
+**A defect the exemption exposed.** `names_a_different_employer` was being
+consulted on the *normalised* title, and `normalize_title` strips a trailing
+employer — "Founder, Globex Industries" becomes "Founder". That was harmless
+while every quoted candidate was deleted and stopped being harmless the moment
+one was kept. The exemption now judges the raw title.
+
+## D-063 — Page furniture is rejected by context, not by a blacklist
+
+**Decision.** Three classes of fabricated buyer are rejected structurally: a
+bolded element followed by a colon is a field label, a portfolio credit is a
+client, and a title that reads as prose is not a title.
+
+**Why.** All three passed `looks_like_person_name` — they are correctly-shaped
+capitalised strings — so nothing about the name itself could catch them.
+
+* **"VAT ID No"**, stored as a Managing Director at Getsafe. Its imprint is a
+  run of `<strong>Label</strong>: value` pairs and the real directors sit in
+  plain text, so proximity walked past them to the next bold element. The signal
+  is the punctuation that follows, not the words: a label is followed by a
+  colon. Structural, so it holds for labels nobody has seen yet.
+* **"Campina Ingredients"**, stored as a buyer at Osborne Pike with the title
+  "Biotis See more work A true partner who". It is a client in a portfolio
+  overlay, and the comma split it into a plausible name and eleven words of
+  marketing copy.
+* **Marius Blaesing**, a real person whose title read "CTO and co-founder of
+  Getsafe See news Open PDF".
+
+The last two share a cause: one buyer word anywhere in a long run classifies the
+whole run. Captured titles are now trimmed at the sentence boundary and capped
+at six words — measured, every real title in the corpus is four or fewer, and
+both fabrications are eight and nine.
+
+The cap was initially applied without the trim and **broke an existing test**:
+"Chief Technology Officer. The office is in New York" is a genuine title with a
+sentence stuck to it. Trimming first keeps it.
