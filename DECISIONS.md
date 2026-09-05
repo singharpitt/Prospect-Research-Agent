@@ -1655,3 +1655,196 @@ would either collide again or duplicate effort.
 Verified live — the two stuck jobs cleared to one `pending` and one `dead`
 immediately on restart, and mutation-tested: restoring the bulk update
 reproduces the `IntegrityError`.
+
+## D-074 — "of" names an employer or a function, and only the tail can tell
+
+**Decision.** `names_a_different_employer` now recognises prepositional
+employers — "of X", "at X", "bei X", "von X" — gated on a closed vocabulary of
+business functions.
+
+**Why.** The rule understood only comma-separated employers, so three people
+were stored at the wrong company and two of them carried their real employer in
+their own title: "CEO of Aligent", "Director of Global Partnerships At Viant".
+
+"of" had been deliberately excluded, and the original comment gives the reason:
+"Head of Sales" and "VP of Engineering" name a function, not a company. That
+reasoning was right, and the conclusion was too broad. Measured on every live
+title containing a preposition:
+
+```
+Head of Marketing / Director of Technology     -> a function
+CTO and co-founder of Getsafe                  -> a company
+Founder & owner of Seidenfadenknits            -> a company
+```
+
+**The preposition does not separate them; what follows it does.** A closed
+function vocabulary means an unrecognised word leaves the title alone rather
+than guessing — the failure direction here deletes a real buyer, so the rule
+fails toward keeping one.
+
+Applied to the live corpus it flags exactly two stored buyers, and both are
+genuine defects the old rule missed: Mark Hodge ("VP of Marketing McCain") at
+BrandOpus, and Barbara Seidenfaden ("Founder & owner of Seidenfadenknits") at
+Jimdo.
+
+## D-075 — German page furniture is rejected by grammar, not by a word list
+
+**Decision.** `reads_as_prose` rejects a candidate whose text reads as a
+sentence fragment, a label, or a commercial-partner phrase.
+
+**Why.** Seven false buyers in the BVDW pilot were German page furniture, and
+every one passed `looks_like_person_name`. **In German every noun is
+capitalised**, so "Sitz der Gesellschaft" and "Externe Links" are structurally
+identical to "Andreas Lang". A word list cannot close that — the next page
+produces a noun nobody has listed — so the rules are grammatical:
+
+* a leading function word marks a fragment: no job is called "dem Chief Digital
+  Officer" or "der Studio Gong";
+* a function word *inside* a short phrase marks prose, unless the phrase opens
+  with a real role — "Chief Growth Officer & Mitglied der Geschäftsleitung" is a
+  genuine title and contains "der";
+* "Partner" without seniority or ownership is a commercial relationship: "AWS
+  Partner" and "Stripe Partner ecosystem" are not people.
+
+**Two of my own rules had to be corrected while building this.** Treating a
+single letter as the article "a" rejected "David A. Yovanno" and "David A.
+Steinberg" — real people with middle initials. And the bare-Partner rule
+rejected "Founder & Active Partner", a real title, until it also consulted the
+ownership vocabulary.
+
+Measured scope: five candidates rejected corpus-wide, **all five page
+furniture**, zero real buyers lost. Four organizations return to zero buyers,
+and each had only a fabricated one.
+
+## D-076 — The imprint officer path trusted whatever name it was handed
+
+**Decision.** `_officer_to_candidate` validates the name, rejects prose, and
+requires the name to appear in the text its role label was read from.
+
+**Why.** Found only by running the re-measurement: "Externe Links" and "Sitz der
+Gesellschaft" came back after `reads_as_prose` was added, **through a different
+code path**. The DOM extractor was guarded; the imprint reader was not, and it
+had no name validation at all.
+
+The third guard is the structural one and the reason this is not a blacklist:
+
+> the officer's name must appear in its own context snippet.
+
+When the imprint reader picks up a nearby heading instead of the officer, the
+name it returns is absent from the text it claims to come from. Verified:
+"Externe Links" does not appear in `"Vertreten durch den Geschäftsführer: Olaf
+Lassalle"`, and Olaf Lassalle does.
+
+**The lesson is about scope, not German.** A guard added to one extraction path
+does not protect the others, and the only way I found this was by re-running the
+measurement rather than trusting the unit tests that had just gone green.
+
+## D-077 — "Partner" alone is a job; "AWS Partner" is not
+
+**Decision.** The commercial-partner rule applies only when another word
+qualifies "Partner".
+
+**Why.** The rule as first written rejected **"Partner"** on its own, which is
+Imogen Woodham's actual title at WOOD&HAM. Caught by checking every stored
+person and title against the new rules before trusting them — a check worth
+making routine, since it takes seconds and this round's rules touched names in
+four separate code paths.
+
+The distinction is what qualifies the word: "AWS Partner" and "Stripe Partner
+ecosystem" name a company's relationship, "Partner" and "Managing Partner" name
+a person's job.
+
+**Verified: zero stored people or titles are rejected by the final rules.**
+
+## D-078 — Independent review found my fixes were deleting real buyers
+
+**Decision.** Three critical defects in this round's own fixes, all found by
+independent review, all verified before fixing.
+
+**Why each one matters more than the bug it replaced:**
+
+**The `of` guard was inverted.** I asked "is this tail a known function?" and
+treated everything unrecognised as an employer — and a non-None return *deletes
+the candidate*. Measured over 8 role prefixes × 40 real business functions,
+**312 of 320 were misread**: "Head of Sustainability", "VP of Talent
+Acquisition", "Head of Supply Chain", "Director of Investor Relations". My own
+comment claimed the design failed toward keeping a buyer. It failed the other
+way, silently, at scale.
+
+Now the tail must look *positively* like a company: a legal suffix, or a single
+capitalised word that is not an ordinary business noun. **The cost is stated
+rather than hidden** — "Founder of Globex Industries" is no longer caught,
+because beyond one word "Globex Industries" and "Talent Acquisition" are the
+same shape. That is one uncaught false attribution against roughly forty real
+buyers the alternative destroys, and a false attribution is visible in the
+export while a deletion is silent.
+
+**The prose rule rejected German names.** `von`, `der`, `den`, `zur` are
+function words *and* nobiliary particles, so **Jan van der Berg, Karl von
+Habsburg and Klaus von Klitzing were all rejected** — in the language this rule
+was written for. It also rejected "Mitglied der Geschäftsführung", a standard
+German board title. Particles are now exempt.
+
+**The imprint context window only looked forward.** `extract_officers` reads
+names from the text *before* a label when the shape is "Max Mustermann
+(Geschäftsführer)", but the context was built only from text after it — so
+**every name-before-label imprint had its officer dropped**, and the last member
+of a board list fell outside the truncated window. Both windows now.
+
+**The pattern I keep repeating.** Each fix was validated against the corpus it
+was fitted to, and passed. The review's summary is the accurate one: the live
+corpus is the set the fixes were fitted to, and it cannot show what they break.
+Checking every stored row against a new rule is necessary and **not sufficient**
+— it proves no regression on data already collected, not on data not yet seen.
+
+## D-079 — A German role noun is not a name, whatever its capitalisation
+
+**Decision.** `reads_as_prose` rejects any phrase containing a German role or
+department noun.
+
+**Why.** Exempting name particles (D-078) to save "Karl von Habsburg" also let
+**"Geschäftsführer der Studio Gong"** and **"Assistenz der Geschäftsführung"**
+through — and they reached the corpus as people **with inferred email
+addresses** (`a.geschaftsfuhrung@studio-gong.de`), which is the worst form this
+failure takes: a fabricated person with a fabricated way to contact them.
+
+The signal is lexical but not a blacklist of instances: a *name* never contains
+"Geschäftsführung", "Assistenz", "Vorstand" or "Gesellschaft", and a German role
+phrase reliably does. Verified against every stored person: four rows rejected,
+all four fabricated, zero real people.
+
+## D-080 — Two positional rules, each trading one failure for another
+
+**Decision.** No positional rule separates an imprint heading from an officer.
+`Externe Links` and `Registered Office` remain as known false positives.
+
+**Why.** After widening the officer context window, two headings were re-admitted.
+I tried a character-distance rule (still kept "Externe Links") and a word-gap
+rule (dropped Dietrich Oberländer, the last member of a real four-person board).
+Each fixed one case by breaking another.
+
+The distinction is in the **markup** — an `<h2>` is not imprint text — and that
+is a change to the imprint reader rather than a filter over its output.
+Recording it beats approximating it: an over-fitted heuristic that drops real
+board members is worse than two visible false rows.
+
+## D-081 — A scoring discount is not a rule
+
+**Decision.** A `pattern_inferred` address can never produce `ACCEPTED` and
+never reports as `PERSON_EMAIL`.
+
+**Why.** `s.koch@studio-gong.de` was generated from Studio Gong's observed
+address pattern and shipped as an **accepted prospect with a person email**.
+The acceptance path discounted it — `ACQUISITION_WEIGHT["pattern_inferred"] =
+0.55` — and a discount is not a bar: on a non-catch-all domain with a strong
+pattern the score still cleared `MIN_CONTACT_CONFIDENCE`.
+
+Caught by the live invariant `inferred_address_is_not_accepted`, which exists
+because this exact confusion has now happened twice. The rule the project states
+is unambiguous — *never turn inferred into observed* — and the implementation
+expressed it as a weight, which is a preference.
+
+Both halves are fixed together, because they must agree: acceptance refuses an
+inferred address outright, and `contactability` no longer calls it
+`PERSON_EMAIL`. Reporting a guess as a way to reach somebody is the same
+overclaim in a different field.

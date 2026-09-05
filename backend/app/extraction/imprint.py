@@ -234,7 +234,18 @@ def extract_officers(html: str, *, source_url: str | None = None) -> list[Office
                     name=name,
                     role_label=label,
                     buyer_tier=tier,
-                    context=re.sub(r"\s+", " ", (match.group(0) + " " + after[:70])).strip(),
+                    # Both sides of the label. The name-before-label shape --
+                    # "Max Mustermann (Geschäftsführer)" -- is read from
+                    # `before`, so a context built only from `after` omitted
+                    # the very name it belongs to. The window also covers the
+                    # whole span names are collected from, so the last member
+                    # of a board list is inside its own context rather than
+                    # truncated out of it.
+                    context=re.sub(
+                        r"\s+",
+                        " ",
+                        (before[-90:] + " " + match.group(0) + " " + after[:160]),
+                    ).strip(),
                     evidence_url=source_url,
                 )
     return list(found.values())

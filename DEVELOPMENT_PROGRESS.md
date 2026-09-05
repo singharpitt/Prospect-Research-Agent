@@ -131,3 +131,21 @@ records already existed and were being reported as failures. JSON-LD added
 subtypes (no company in the corpus publishes one), headcount from page text
 (measured wrong — D-038), and `sameAs` as a person's professional URL (it is a
 company profile — D-064).
+
+## M7 — German attribution and the zero-request re-measurement (2026-09-06)
+
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Prepositional employer detection ("of X", "bei X") | `extraction/people.py` | ✅ | 34 | ⬜ |
+| German prose and label rejection | `extraction/people.py` | ✅ | 30 | ⬜ |
+| Call-to-action link text rejected as a name | `extraction/people.py` | ✅ | 4 | ⬜ |
+| Imprint officer path guarded | `workers/handlers/buyers.py` | ✅ | mutation-tested | ⬜ |
+
+**Measured outcome, same 50 organizations, zero new requests:** useful prospects
+33 → 50, useful/request 0.239 → 0.362, false attributions 10 → 4,
+company-contact coverage 91.3% → 96.2%.
+
+**Still below the source it was scaling** (0.362 vs 0.593), and four false
+attributions remain against a criterion of zero. Verdict: keep BVDW limited;
+the statutory imprint becomes the preferred organization source with SMB
+selection to be designed separately.

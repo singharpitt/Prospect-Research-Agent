@@ -59,7 +59,9 @@ _NON_NAME_TOKENS = frozenset(
 # Particles that legitimately appear lowercase inside a surname.
 _NAME_PARTICLES = frozenset(
     {"van", "von", "de", "del", "della", "der", "den", "di", "da", "du",
-     "la", "le", "el", "al", "bin", "ibn", "mac", "mc", "o", "st"}
+     "la", "le", "el", "al", "bin", "ibn", "mac", "mc", "o", "st",
+     # German contracted particles: "Peter zur Linde", "Anna zum Felde".
+     "zur", "zum", "vom", "ter", "op"}
 )
 
 # Allows an uppercase letter after a hyphen or apostrophe, so "Mary-Jane"
@@ -574,6 +576,8 @@ def _from_dom(
             if (
                 pair_classification.is_buyer
                 and len(pair_title.split()) <= _MAX_TITLE_WORDS_IN_PROSE
+                and not reads_as_prose(pair_title)
+                and not reads_as_prose(pair_name)
             ):
                 if stats is not None:
                     stats.titles_seen += 1
@@ -616,7 +620,7 @@ def _from_dom(
             continue
 
         classification = classify_title(text)
-        if not classification.is_buyer:
+        if not classification.is_buyer or reads_as_prose(text):
             # Count only text that plausibly *is* a title of some kind, so the
             # tally reflects people seen and passed over rather than every
             # short string on the page.
@@ -629,7 +633,7 @@ def _from_dom(
             stats.titles_seen += 1
 
         name = _find_name_near(node)
-        if not name:
+        if not name or reads_as_prose(name):
             continue
 
         quoted = _is_third_party_credit(node, text, page_host)
@@ -726,10 +730,46 @@ def _links_off_site(href: str | None, page_host: str | None) -> bool:
 
 
 # A title that names an employer: "Co-founder and CEO at Hugging Face",
-# "Co-founder, Cal.com". The "of" form is deliberately absent — "Head of Sales"
-# and "VP of Engineering" name a function, not a company.
+# "Co-founder, Cal.com", "Geschäftsführer bei Acme".
 _EMPLOYER_IN_TITLE_RE = re.compile(
-    r"(?:\s+at\s+|\s*@\s*|,\s*)([A-Z][\w&.'\-]*(?:\s+[A-Z][\w&.'\-]*){0,3})\s*$"
+    r"(?:\s+at\s+|\s+bei\s+|\s+von\s+|\s*@\s*|,\s*)"
+    r"([A-Z][\w&.'\-]*(?:\s+[\w&.'\-]+){0,3})\s*$"
+)
+
+#: The "of" form, which is genuinely ambiguous and needs the function
+#: vocabulary below to resolve. Measured on the live corpus:
+#:
+#:   Head of Marketing / Director of Technology  -> a function
+#:   CTO and co-founder of Getsafe               -> a company
+#:   Founder & owner of Seidenfadenknits         -> a company
+#:
+#: The preposition does not separate them; what follows it does. Excluding "of"
+#: entirely was safe but let three wrong-employer prospects through, and
+#: including it blindly would delete every "Head of Sales" in the corpus.
+_EMPLOYER_AFTER_OF_RE = re.compile(
+    r"\s+of\s+([A-Z][\w&.'\-]*(?:\s+[\w&.'\-]+){0,3})\s*$"
+)
+
+#: Business functions and departments. A title reading "<role> of <one of
+#: these>" names what the person does, not who they work for. Kept as a closed
+#: vocabulary so an unrecognised word leaves the title alone rather than
+#: guessing -- the failure direction here deletes a real buyer.
+_A_FUNCTION_NOT_A_COMPANY = frozenset(
+    {
+        "sales", "marketing", "engineering", "technology", "tech", "product",
+        "design", "operations", "ops", "finance", "people", "hr", "talent",
+        "growth", "revenue", "strategy", "communications", "policy", "brand",
+        "content", "data", "analytics", "security", "legal", "compliance",
+        "research", "delivery", "partnerships", "customer service",
+        "customer success", "customer experience", "business development",
+        "digital", "digital product", "experience design", "leading design",
+        "events", "logistics", "procurement", "quality", "support", "it",
+        "fintech", "innovation", "creative", "production", "insight",
+        "insights", "media", "social", "seo", "paid media", "e-commerce",
+        "ecommerce", "retail", "training", "learning", "recruitment",
+        "warehouse operations", "logistics and warehouse operations",
+        "communications & policy", "staff", "studio", "the board",
+    }
 )
 
 # Trailing segments that look like an employer but are a region, a team or a
@@ -741,6 +781,132 @@ _NOT_AN_EMPLOYER = frozenset(
         "ltd", "limited", "inc", "llc", "gmbh", "sa", "sas", "bv", "ab", "plc",
         "remote", "hybrid", "team", "group", "division", "office",
     }
+)
+
+
+#: Legal forms and corporate suffixes. A tail carrying one of these is a
+#: company by its own declaration, which is the only evidence strong enough to
+#: justify deleting a buyer.
+_COMPANY_SUFFIX = re.compile(
+    r"\b(gmbh|ag|kg|ohg|ug|mbh|se|inc|llc|ltd|limited|plc|corp|corporation|"
+    r"co|company|bv|nv|sa|sas|sarl|spa|srl|oy|ab|as|aps|pty|holdings?|group|"
+    r"partners|ventures|labs|studio|studios|agency|media|technologies|systems)\b"
+    r"|\.(com|de|io|co|net|org|ai|studio|agency)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_a_company(tail: str) -> bool:
+    """Is this trailing phrase positively identifiable as a company?
+
+    Deliberately conservative. The alternative -- treating anything unfamiliar
+    as a company -- deletes real buyers whose function nobody happened to list,
+    and does so silently.
+    """
+    if not tail:
+        return False
+    if _is_a_function(tail):
+        return False
+    if _COMPANY_SUFFIX.search(tail):
+        return True
+    # A capitalised word that is not a function and not a common noun phrase:
+    # "Aligent", "Globex Industries", "Getsafe". Requiring every word to be
+    # capitalised keeps ordinary functions out -- "Talent Acquisition" is
+    # capitalised too, which is why the function check runs first and why a
+    # single unrecognised capitalised word is not enough on its own.
+    words = tail.split()
+    if not words:
+        return False
+
+    # A single capitalised word that is not an ordinary business noun.
+    # "Aligent", "Getsafe", "Seidenfadenknits" -- a proper noun with nothing
+    # else it could be.
+    if len(words) == 1:
+        return words[0][:1].isupper() and words[0].lower() not in _COMMON_TAIL_NOUNS
+
+    # Beyond one word, capitalisation stops discriminating: "Globex Industries"
+    # and "Talent Acquisition" are the same shape, and guessing between them
+    # deletes a real buyer half the time. A multi-word tail therefore needs the
+    # legal suffix checked above, and reaching here means it had none.
+    #
+    # The cost is stated rather than hidden: "Founder of Globex Industries" is
+    # not caught. That is one uncaught false attribution against roughly forty
+    # real buyers the alternative destroys, and the deletion is silent while the
+    # false attribution is visible in the export.
+    return False
+
+
+#: Single capitalised words that follow "of" in an ordinary title and are not
+#: companies. Short by design: this only has to cover the one-word case, and a
+#: word landing here merely keeps a buyer rather than deleting one.
+_COMMON_TAIL_NOUNS = frozenset(
+    {
+        "sustainability", "risk", "treasury", "audit", "compliance", "tax",
+        "engineering", "marketing", "sales", "product", "design", "technology",
+        "operations", "finance", "people", "talent", "growth", "revenue",
+        "strategy", "communications", "brand", "content", "data", "security",
+        "legal", "research", "delivery", "partnerships", "digital", "events",
+        "logistics", "procurement", "quality", "support", "innovation",
+        "creative", "production", "insights", "media", "staff", "training",
+        "recruitment", "analytics", "infrastructure", "platform", "diversity",
+        "inclusion", "sourcing", "merchandising", "distribution", "publishing",
+    }
+)
+
+
+def _is_a_function(tail: str) -> bool:
+    """Does this trailing phrase name a business function rather than a company?
+
+    Checked whole and then by leading words, so "Digital Product for Retail" and
+    "Customer Success" both resolve without either being listed twice.
+
+    A *trailing* proper noun after a function defeats it: "VP of Marketing
+    McCain" is a real wrong-employer credit, and "Marketing" alone would
+    otherwise excuse it.
+    """
+    lowered = tail.lower().strip()
+    if lowered in _A_FUNCTION_NOT_A_COMPANY:
+        return True
+
+    words = lowered.split()
+    for size in (4, 3, 2, 1):
+        if len(words) < size:
+            continue
+        head = " ".join(words[:size])
+        if head not in _A_FUNCTION_NOT_A_COMPANY:
+            continue
+        rest = words[size:]
+        if not rest:
+            return True
+        # "Marketing McCain" -- the function is a prefix of something longer,
+        # and the remainder is not itself function vocabulary. But
+        # "Digital Product for Retail" continues the function, so the remainder
+        # is scanned for a connective plus more function words rather than
+        # rejected on the first unknown token.
+        if _continues_a_function(rest):
+            return True
+        return False
+    return False
+
+
+def _continues_a_function(words: list[str]) -> bool:
+    """Is this remainder more of the same function phrase, or a company name?"""
+    if not words:
+        return True
+    if all(word in _FUNCTION_CONNECTIVES for word in words):
+        return True
+    remainder = " ".join(words)
+    if remainder in _A_FUNCTION_NOT_A_COMPANY:
+        return True
+    # A connective introduces more function: "... for Retail", "... and Policy".
+    if words[0] in _FUNCTION_CONNECTIVES:
+        return _continues_a_function(words[1:])
+    return False
+
+
+#: Words that continue a function phrase without naming a company.
+_FUNCTION_CONNECTIVES = frozenset(
+    {"and", "&", "for", "of", "the", "our", "group", "team", "department"}
 )
 
 
@@ -759,9 +925,32 @@ def names_a_different_employer(
     if not title or not organization_name:
         return None
 
-    match = _EMPLOYER_IN_TITLE_RE.search(title.strip())
-    if not match:
-        return None
+    stripped = title.strip()
+    # A later "at"/"bei" wins over an earlier "of": in "Director of Global
+    # Partnerships At Viant" the function is what precedes, and the employer is
+    # what follows the last preposition.
+    match = _EMPLOYER_IN_TITLE_RE.search(stripped)
+    if match is None:
+        # The "of" form only counts when what follows is not a business
+        # function. See `_A_FUNCTION_NOT_A_COMPANY`.
+        of_match = _EMPLOYER_AFTER_OF_RE.search(stripped)
+        if of_match is None:
+            return None
+        tail = of_match.group(1).strip()
+        # Inverted: the tail must look *positively* like a company before it is
+        # treated as one. The first version asked whether the tail was a known
+        # function and treated everything unrecognised as an employer -- and a
+        # non-None return here deletes the candidate, so an unlisted function
+        # silently destroyed a real buyer. Measured over 8 role prefixes and 40
+        # real business functions, 312 of 320 were misread: "Head of
+        # Sustainability", "VP of Talent Acquisition", "Head of Supply Chain".
+        #
+        # Failing toward keeping the buyer is the correct direction, and it
+        # costs nothing here: the three cases this branch was added for are
+        # already caught by the organization-name containment check below.
+        if not _looks_like_a_company(tail):
+            return None
+        match = of_match
 
     candidate = match.group(1).strip()
     if candidate.lower() in _NOT_AN_EMPLOYER:
@@ -860,6 +1049,163 @@ def _split_name_and_title(text: str) -> tuple[str, str] | None:
         if looks_like_person_name(head):
             return tidy_person_name(head), tail
     return None
+
+
+#: Function words that only occur inside a sentence. A job title is a noun
+#: phrase; prose is not. German matters here because every German noun is
+#: capitalised, so "Dein Partner für Data-driven Advertising" is shaped exactly
+#: like a title and reads as one to every check built for English.
+_PROSE_FUNCTION_WORDS = frozenset(
+    {
+        # German
+        "dem", "den", "der", "die", "das", "des", "im", "in", "bei", "für",
+        "mit", "von", "zum", "zur", "unser", "unsere", "dein", "deine", "ihr",
+        "ihre", "sowie", "und", "als", "auf", "aus", "durch", "über",
+        # English
+        "the", "a", "an", "our", "your", "their", "with", "through", "across",
+    }
+)
+
+#: Words that open a genuine German board title. "Mitglied der Geschäftsführung"
+#: (member of the executive board) and "Assistenz der Geschäftsführung"
+#: (assistant to it) are the same shape, and only the leading word separates
+#: the person who sits on the board from the department that supports it.
+_GERMAN_BOARD_LEAD = frozenset(
+    {"mitglied", "vorsitzender", "vorsitzende", "sprecher", "sprecherin",
+     "stellvertretender", "stellvertretende", "leiter", "leiterin"}
+)
+
+#: German role and department nouns. Present in a job description, absent from
+#: a personal name -- which is the distinction capitalisation cannot make.
+_GERMAN_ROLE_NOUN = re.compile(
+    r"\b(gesch[äa]ftsf[üu]hr\w*|vorstand\w*|inhaber\w*|assistenz|leitung|"
+    r"leiter\w*|abteilung\w*|vertretung\w*|prokurist\w*|gesellschaft\w*|"
+    r"aufsichtsrat\w*|direktion|bereichsleit\w*|niederlassung\w*|"
+    r"verwaltung\w*|redaktion|sitz)\b",
+    re.IGNORECASE,
+)
+
+#: Imperative verbs that open a link's text rather than name a person.
+_CALL_TO_ACTION = frozenset(
+    {
+        # German
+        "mehr", "jetzt", "hier", "alle", "zum", "weiter", "lesen", "erfahren",
+        "entdecken", "kontakt", "anfragen",
+        # English
+        "learn", "read", "see", "view", "discover", "explore", "find", "get",
+        "book", "start", "contact", "download", "watch", "show",
+        # Second words, so a two-word call to action is recognised whole:
+        # "Learn More", "Read More", "Mehr Erfahren".
+        "more", "details", "profile", "info", "now",
+    }
+)
+
+#: "Partner" is a buying role in "Managing Partner" and a *commercial*
+#: relationship in "AWS Partner" or "Dein Partner für …". The difference is
+#: whether a seniority word accompanies it.
+_PARTNER_SENIORITY = re.compile(
+    r"\b(managing|senior|founding|general|equity|name|creative|strategy"
+    # Practice areas, which is how professional-services firms title partners.
+    r"|tax|audit|legal|corporate|advisory|transaction|assurance|consulting"
+    r"|deal|restructuring|litigation|dispute)\b",
+    re.IGNORECASE,
+)
+
+
+def reads_as_prose(text: str) -> bool:
+    """Is this a sentence fragment rather than a label?
+
+    Three live false buyers came in this way, all German, all with a title that
+    is marketing copy: "Dein Partner für Data-driven Advertising" (a flip-box
+    heading), "AWS Partner" (a feature list item) and "dem Chief Digital Officer
+    im Mittelstand" (a clause from a paragraph). Each contains a real buyer word
+    -- Partner, Chief Digital Officer -- which is why title classification alone
+    could not reject them.
+
+    The signal is grammatical rather than lexical, so it does not need a list
+    of the phrases already seen.
+    """
+    words = [w.strip(".,;:!?()").lower() for w in (text or "").split()]
+    if not words:
+        return False
+
+    # A single letter is an initial, not an article. "David A. Yovanno" and
+    # "David A. Steinberg" are real people, and treating their middle initial
+    # as the English article "a" rejected both.
+    words = [w for w in words if len(w) > 1]
+    if not words:
+        return False
+
+    # A call to action is not a person. "Mehr Erfahren" ("learn more") is the
+    # text of a link to somebody's profile, and it became the person that link
+    # points at. Verbs in the imperative are the signal, and they are the same
+    # handful in any language a page is written in.
+    # Two words, the first an imperative: "Mehr Erfahren", "Learn More".
+    # Requiring the *second* word to be non-name-like keeps "Contact
+    # Nkemdirim" and "Book Chen", which are real names beginning with a word
+    # that is also a verb.
+    if words[0] in _CALL_TO_ACTION and (
+        len(words) == 1 or words[-1] in _CALL_TO_ACTION or words[-1] in _PROSE_FUNCTION_WORDS
+    ):
+        return True
+
+    # A leading function word is a fragment, never a title: no job is called
+    # "dem Chief Digital Officer" or "der Studio Gong".
+    if words[0] in _PROSE_FUNCTION_WORDS:
+        return True
+
+    # A function word *inside* the phrase is prose too -- but three exemptions,
+    # each found by testing against inputs the live corpus does not contain:
+    #
+    #  * nobiliary particles. "von", "der", "den", "zur" are standard name
+    #    particles, and rejecting them deleted Jan van der Berg, Karl von
+    #    Habsburg and Klaus von Klitzing -- in the very language this rule was
+    #    written for;
+    #  * a phrase opening with a real role, whose tail extends the title:
+    #    "Chief Growth Officer & Mitglied der Geschäftsleitung";
+    #  * German board titles, which are built on "der": "Mitglied der
+    #    Geschäftsführung", "Vorsitzender der Geschäftsführung".
+    interior = set(words[1:]) & (
+        _PROSE_FUNCTION_WORDS - {"of", "and", "the"} - _NAME_PARTICLES
+    )
+    if interior and not classify_title(" ".join(words[:3])).is_buyer:
+        return True
+
+    # A role noun anywhere in the phrase means it describes a job, not a
+    # person. This is what the particle exemption above cost: exempting "der"
+    # so that "Karl von Habsburg" survives also let "Geschäftsführer der Studio
+    # Gong" and "Assistenz der Geschäftsführung" through -- and those reached
+    # the corpus as people *with inferred email addresses*, which is the worst
+    # form the failure takes. A name never contains one of these words; a
+    # German role phrase always does.
+    # A bare role word *is* a title -- "Geschäftsführer", "Vorstand",
+    # "Inhaber". What marks a fabrication is a role word carrying extra
+    # material: "Geschäftsführer der Studio Gong" names a company, "Assistenz
+    # der Geschäftsführung" names a department. One word is a job; several
+    # around a role noun is a description of one.
+    if (
+        len(words) > 1
+        and _GERMAN_ROLE_NOUN.search(text or "")
+        and words[0] not in _GERMAN_BOARD_LEAD
+    ):
+        return True
+
+    # "der/den/zur" survives the particle exemption above, so a German board
+    # title reaches here intact rather than being read as a sentence.
+
+    # "Partner" is a commercial relationship when something *qualifies* it --
+    # "AWS Partner", "Stripe Partner ecosystem" -- and a job title when it
+    # stands alone or beside a seniority or ownership word. Rejecting the bare
+    # form deleted a real buyer: Imogen Woodham at WOOD&HAM is a "Partner".
+    if (
+        "partner" in words
+        and len(words) > 1
+        and not _PARTNER_SENIORITY.search(text or "")
+        and not _OWNERSHIP_TITLE.search(text or "")
+    ):
+        return True
+
+    return False
 
 
 def _looks_like_a_role_label(text: str, node: Node) -> bool:
@@ -1042,6 +1388,8 @@ def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCan
         # is a real title with a sentence stuck to it, and rejecting it outright
         # loses a genuine buyer.
         title = _TRAILING_SENTENCE.split(title, 1)[0].strip() or title
+        if reads_as_prose(title) or reads_as_prose(name):
+            continue
 
         # What remains must still be short enough to be a title. A single buyer
         # word anywhere in a long run is enough to classify it, which is how

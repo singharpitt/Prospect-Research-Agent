@@ -663,6 +663,42 @@ def _officer_to_candidate(officer) -> BuyerCandidate | None:
     equivalent = _OFFICER_TITLE_EQUIVALENT.get(officer.role_label)
     if not equivalent:
         return None
+
+    # The imprint reader finds a name beside a statutory role label, and a
+    # German imprint is dense with capitalised nouns that are not names:
+    # "Sitz der Gesellschaft" (registered office), "Externe Links",
+    # "Assistenz der Geschäftsführung". Every one of those reached the corpus
+    # as a Managing Director because this path trusted the name it was handed
+    # (D-075). The same two guards the DOM path uses apply here.
+    from app.extraction.people import looks_like_person_name, reads_as_prose
+
+    if not looks_like_person_name(officer.name) or reads_as_prose(officer.name):
+        return None
+
+    # The name must actually appear in the text the role label was read from.
+    # When the imprint reader picks up a nearby heading instead of the officer
+    # -- "Externe Links" beside "Vertreten durch", "Registered Office" beside
+    # "Geschäftsführer" -- the name it hands back is absent from its own
+    # context snippet, while a real officer is always inside it. Structural,
+    # so it does not need a list of the headings already seen.
+    context = officer.context or ""
+    if context and officer.name not in context:
+        return None
+
+    # The name must sit on the same side of the label as the officer, and
+    # within reach of it. Widening the context window to cover the
+    # name-before-label shape also re-admitted headings that merely sit near
+    # an imprint block -- "Externe Links" is in the window, but 40 characters
+    # away from the role label with a full stop and a heading between.
+    # No further positional rule. Two were tried and both traded one failure
+    # for another: a character gap kept "Externe Links", and a word gap dropped
+    # the last member of a real four-person board. The remaining false
+    # positives here are headings that share an imprint block with a real
+    # officer, and separating them needs the *markup* -- which element the text
+    # came from -- rather than a distance measured in the flattened string.
+    # That is a change to the imprint reader, not a filter over its output, and
+    # it is recorded rather than approximated (D-078).
+
     classification = classify_title(equivalent, source_is_registry=True)
     if classification.tier == "non_buyer":
         return None

@@ -167,13 +167,17 @@ which is the argument for both, stated as evidence.
 | L-7 | `Founder` in a list whose docstring forbids attested surnames | Opus review | ✅ fixed, D-057 |
 | L-8 | 3 Airbnb buyers `company_only` with no company contact | live query | ✅ fixed, D-061 |
 | L-9 | `VAT ID No` and `Campina Ingredients` stored as buyers | live query | ✅ fixed, D-063 |
-| L-10 | **7 German page-furniture strings stored as buyers** | BVDW pilot | ⬜ open |
-| L-11 | **3 people attributed to the wrong employer ("CEO of Aligent")** | BVDW pilot | ⬜ open |
+| L-10 | 7 German page-furniture strings stored as buyers | BVDW pilot | ✅ fixed, D-075 |
+| L-11 | 3 people attributed to the wrong employer ("CEO of Aligent") | BVDW pilot | ✅ fixed, D-074 |
 | L-12 | Own-owner exemption let testimonials through on any non-comma separator | Opus review | ✅ fixed, D-068 |
 | L-13 | Field-label rule dropped every person on a `Name: Title` card | Opus review | ✅ fixed, D-069 |
 | L-14 | `numberOfEmployees` accepted a declared customer count | Opus review | ✅ fixed, D-070 |
 | L-15 | JSON-LD regex quadratic — 47s on one page | Opus review | ✅ fixed, D-071 |
 | L-16 | **The lease reaper crash-looped for an hour and freed nothing** | live worker log | ✅ fixed, D-073 |
+| L-17 | The imprint officer path had no name validation at all | zero-request re-run | ✅ fixed, D-076 |
+| L-18 | "Partner" alone rejected — a real buyer's title | live table check | ✅ fixed, D-077 |
+| L-19 | `buyer.discover` fetches by design; re-queuing it broke the zero-request rule | live monitor | ✅ caught, 3 URLs removed |
+| L-20 | **4 false attributions remain in the BVDW cohort** | re-measurement | ⬜ open — needs person-level corroboration |
 
 L-10 and L-11 are why the BVDW pilot fails its kill criteria. Both are recorded
 with a measured scope and a narrow fix; neither is fixed yet, because the pilot
@@ -210,3 +214,56 @@ OOM-killed; the pytest process was, during teardown. **The missing summary is
 the tell** — a real failure prints `N failed`, a killed run simply stops.
 Reading the exit code alone reports a passing suite as broken; reading the dots
 alone reports a killed suite as clean.
+
+## Mutation tests, 2026-09-06
+
+Every guard added this round was removed and the suite re-run, then restored.
+
+| Guard bypassed | Tests that fail |
+|---|---|
+| `reads_as_prose` | 4 |
+| prepositional employer detection (`_EMPLOYER_AFTER_OF_RE`) | 4 |
+| officer name-must-appear-in-context | verified by direct assertion |
+| `contactability` excluding postal address | 3 |
+| `a_title_is_not_prose` invariant | 1 |
+
+A guard whose removal breaks nothing is not a guard, and this is how each was
+checked rather than assumed.
+
+## Live-table check before trusting a rule
+
+New this round, and it caught a real regression immediately: every stored person
+and title is run through the new rules before the rules are trusted.
+
+```
+live rows now rejected: 1
+   ('TITLE', 'Imogen Woodham', 'Partner')
+```
+
+"Partner" is her actual job. Final state after the fix: **zero stored rows
+rejected**. This takes seconds and is worth making routine — the rules this
+round touched names in four separate code paths.
+
+## Full suite after the BVDW re-measurement, 2026-09-06
+
+**1,462 passed, 0 failed, 9 deselected.** 28 live invariants clean.
+
+### Defects found in this round's own fixes
+
+Six, none by the tests written alongside them.
+
+| Found by | Defect |
+|---|---|
+| Opus review | the `of` guard inverted — 312 of 320 real titles misread as employers |
+| Opus review | nobiliary particles rejected — van der Berg, von Habsburg, von Klitzing |
+| Opus review | imprint context looked only forward — name-before-label officers lost |
+| Opus review | call-to-action matched given names — "Contact Nkemdirim", "Book Chen" |
+| Opus review | partner practice areas rejected — "Tax Partner", "Audit Partner" |
+| running the code | German role phrases as people **with inferred emails** |
+| running the code | fixing that rejected "Geschäftsführer", a real title |
+| live invariant | a `pattern_inferred` address reached an accepted prospect |
+
+Every fix passed its own tests **and** a check against all 165 stored people
+before the review found it broken. The lesson is stated in D-078: the live
+corpus is the set the fixes were fitted to, so checking stored rows proves no
+regression on data already collected — not on data not yet seen.

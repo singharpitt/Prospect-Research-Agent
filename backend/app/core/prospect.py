@@ -496,6 +496,7 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
         employed=employed,
         reachable=reachable,
         contact_score=contact_score,
+        contact_is_inferred=(candidate.email_acquisition == "pattern_inferred"),
         organization_confidence=organization_confidence,
         identity_confidence=identity_confidence,
         role_confidence=role_confidence,
@@ -532,7 +533,14 @@ def contactability(prospect: ProspectInput) -> Contactability:
     strength of a stored "address" that was actually a press-release headline
     (D-060). ``COMPANY_ONLY`` now means what it says -- a mailbox or a number.
     """
-    if prospect.email_address and prospect.email_status != EmailStatus.ROLE_ACCOUNT:
+    if (
+        prospect.email_address
+        and prospect.email_status != EmailStatus.ROLE_ACCOUNT
+        # An inferred address is not a way to reach this person; it is a guess
+        # about one. Reporting it as PERSON_EMAIL contradicted the acceptance
+        # rule that refuses it, and the two must agree (D-081).
+        and prospect.email_acquisition != "pattern_inferred"
+    ):
         return Contactability.PERSON_EMAIL
     if prospect.personal_phone or prospect.booking_url or prospect.personal_site:
         return Contactability.PERSON_CONTACT
@@ -579,7 +587,14 @@ def _decide(**f: Any) -> ProspectStatus:
     ):
         return ProspectStatus.INSUFFICIENT_EVIDENCE
 
-    if f["contact_score"] < MIN_CONTACT_CONFIDENCE:
+    if f["contact_score"] < MIN_CONTACT_CONFIDENCE or f["contact_is_inferred"]:
+        # An inferred address never carries an acceptance, whatever it scores.
+        # The scoring already discounts it, but a discount is not a bar: on a
+        # non-catch-all domain with a strong pattern it can still clear the
+        # threshold, and it did -- `s.koch@studio-gong.de` was generated from
+        # the company's observed pattern and shipped as an accepted prospect.
+        # Caught by the live invariant, which is the second time a scoring
+        # discount has been mistaken for a rule (D-081).
         return (
             ProspectStatus.COMPANY_CONTACT_ONLY
             if f["company_reachable"]
