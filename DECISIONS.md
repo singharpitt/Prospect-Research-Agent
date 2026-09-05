@@ -1297,3 +1297,57 @@ decision that matters is a product one: whether a named, evidenced
 decision-maker reachable through their employer's published mailbox is worth
 shipping. If it is not, a ₹0 public-web budget cannot produce this product, and
 that should be said plainly rather than absorbed as another failed source.
+
+## D-059 — The metric, not the sources, was the failure
+
+**Decision.** Recorded. Under the new objective — maximum useful human prospect
+data per unit of crawl cost — the platform's output is **92 records, not 6**,
+and the ranking of every source inverts.
+
+**Why.** Nothing was acquired to discover this. 92 of 109 buyers already hold a
+real person, a credible buyer-tier role, a resolved organization, a verified
+domain, an ICP score, evidence, and a working contact route. They were reported
+as failures because `accepted` required a *person-level* contact, and 87 of them
+have a company-level one.
+
+Source ROI recomputed on the same rows:
+
+| Source | useful/request | accepted/request |
+|---|---:|---:|
+| imprint_pilot_de | **0.596** | 0.0175 |
+| greenhouse | 0.317 | 0.0000 |
+| operator_list | 0.281 | **0.0877** |
+| dba_directory | 0.233 | 0.0000 |
+
+The German statutory imprint pilot was written off as a near-total failure. On
+the same data it is the **best source the project has**, by a factor of two,
+because a statutory imprint is legally required to name the natural persons
+representing the company *and* publish a company contact — which is exactly the
+record the new objective wants.
+
+Its failure was never the source. It was the metric.
+
+**What did not change.** No acceptance rule, no attribution rule, no contact
+ownership rule. `hello@company.com` is still a company contact and still may not
+be written into a person's field. This changes what the platform ships, not what
+it believes.
+
+## D-060 — A derived label stored without an invariant drifts
+
+**Decision.** Recorded, not fixed. `prospects.contactability` disagrees with the
+fields it is derived from on 4 of 109 records.
+
+**Why.** Three Airbnb buyers are stored `company_only` while Airbnb has neither
+a `contact_email` nor a `phone` — the label claims a contact route that does not
+exist. It is the same class of error as a description asserting "the company's
+own meta description" while holding another company's text (D-050): a derived
+value outliving the inputs that justified it.
+
+None of the 26 live invariants detects it, because they check that a populated
+field *has* provenance, not that a derived field still *agrees with its
+sources*. Any work that makes contactability a headline product metric must ship
+with an invariant asserting it recomputes to the stored value.
+
+The fourth disagreement is not a defect: Richard Rutter is `person_contact` on a
+non-email personal surface while his employer also publishes a company contact,
+and the stored label is the more precise of the two.
