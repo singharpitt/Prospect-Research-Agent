@@ -824,16 +824,18 @@ def _looks_like_a_company(tail: str) -> bool:
     if len(words) == 1:
         return words[0][:1].isupper() and words[0].lower() not in _COMMON_TAIL_NOUNS
 
-    # Beyond one word, capitalisation stops discriminating: "Globex Industries"
-    # and "Talent Acquisition" are the same shape, and guessing between them
-    # deletes a real buyer half the time. A multi-word tail therefore needs the
-    # legal suffix checked above, and reaching here means it had none.
+    # Beyond one word, capitalisation stops discriminating -- "Globex
+    # Industries" and "Talent Acquisition" are the same shape. The head noun
+    # does discriminate: a function *ends* in an ordinary business noun
+    # ("Acquisition", "Chain", "Relations", "Audit"), while a company name ends
+    # in something that is not one ("Industries", "Face", "McCain", "Viant").
     #
-    # The cost is stated rather than hidden: "Founder of Globex Industries" is
-    # not caught. That is one uncaught false attribution against roughly forty
-    # real buyers the alternative destroys, and the deletion is silent while the
-    # false attribution is visible in the export.
-    return False
+    # Every word must still be capitalised, so a fragment of prose cannot
+    # qualify, and any word being unrecognised is not enough on its own -- only
+    # the last one decides, because that is the word the phrase is *about*.
+    if not all(w[:1].isupper() or w.lower() in _FUNCTION_CONNECTIVES for w in words):
+        return False
+    return words[-1].lower() not in _COMMON_TAIL_NOUNS
 
 
 #: Single capitalised words that follow "of" in an ordinary title and are not
@@ -850,6 +852,14 @@ _COMMON_TAIL_NOUNS = frozenset(
         "creative", "production", "insights", "media", "staff", "training",
         "recruitment", "analytics", "infrastructure", "platform", "diversity",
         "inclusion", "sourcing", "merchandising", "distribution", "publishing",
+        # Head nouns of multi-word functions. These decide the multi-word case
+        # -- a function is *about* its last word, and "Talent Acquisition" is
+        # about acquisition while "Globex Industries" is about Globex.
+        "acquisition", "chain", "relations", "science", "estate", "culture",
+        "audit", "affairs", "development", "management", "services", "success",
+        "experience", "excellence", "transformation", "enablement", "planning",
+        "intelligence", "assurance", "governance", "safety", "wellbeing",
+        "engagement", "retention", "acquisition", "operations", "systems",
     }
 )
 

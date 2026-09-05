@@ -38,23 +38,66 @@ class TestPrepositionalEmployers:
         assert names_a_different_employer(title, "Framen") == employer
 
     @pytest.mark.parametrize(
-        "title",
+        "title,employer",
         [
-            "Founder of Globex Industries",
-            "Director of Global Partnerships At Viant",
-            "VP of Marketing McCain",
+            ("Founder of Globex Industries", "Globex Industries"),
+            ("Director of Global Partnerships At Viant", "Global Partnerships At Viant"),
+            ("VP of Marketing McCain", "Marketing McCain"),
+            ("CEO of Axel Springer", "Axel Springer"),
         ],
     )
-    def test_a_multi_word_tail_after_of_is_deliberately_not_caught(self, title):
-        """The cost of failing toward keeping the buyer, stated as a test.
+    def test_a_multi_word_employer_is_caught(self, title, employer):
+        """A function is *about* its last word; a company name is not.
 
-        After "of", a multi-word tail with no legal suffix is not treated as a
-        company, because "Globex Industries" and "Talent Acquisition" are the
-        same shape and guessing between them deleted 312 of 320 real titles in
-        a measured sweep (D-078). These three are uncaught false attributions;
-        the alternative was roughly forty silently deleted real buyers.
+        "Talent Acquisition" is about acquisition, "Globex Industries" is about
+        Globex. Capitalisation cannot separate them and guessing on the whole
+        phrase deleted 312 of 320 real titles in a measured sweep (D-078); the
+        head noun separates them cleanly.
         """
-        assert names_a_different_employer(title, "Framen") is None
+        assert names_a_different_employer(title, "Framen") == employer
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            # Real functions whose head noun is an ordinary business word.
+            "VP of Talent Acquisition", "Head of Supply Chain",
+            "Director of Investor Relations", "Head of Data Science",
+            "Head of Real Estate", "Head of People & Culture",
+            "Head of Business Development", "Head of Product Management",
+            "VP of Customer Experience", "Head of Public Affairs",
+            "Head of Change Management", "Head of Sustainability",
+            "Head of Internal Audit", "Head of Brand Strategy",
+        ],
+    )
+    def test_a_multi_word_function_is_not_an_employer(self, title):
+        assert names_a_different_employer(title, "Acme") is None
+
+    @pytest.mark.parametrize(
+        "title,employer",
+        [
+            # A company whose name contains function words is still a company,
+            # because the legal suffix says so.
+            ("CEO of Data Science Ltd", "Data Science Ltd"),
+            ("Founder of Supply Chain GmbH", "Supply Chain GmbH"),
+            ("CEO of Marketing Solutions GmbH", "Marketing Solutions GmbH"),
+        ],
+    )
+    def test_a_legal_suffix_settles_an_ambiguous_name(self, title, employer):
+        assert names_a_different_employer(title, "Framen") == employer
+
+    @pytest.mark.parametrize(
+        "title,employer",
+        [
+            ("Ex-CEO of Initech", "Initech"),
+            ("Board Member at Acme Holdings", "Acme Holdings"),
+            ("Non-Executive Director at Globex plc", "Globex plc"),
+        ],
+    )
+    def test_former_and_advisory_relationships_still_name_the_employer(
+        self, title, employer
+    ):
+        # Reporting what the title says; suppression is the caller's decision.
+        assert names_a_different_employer(title, "Framen") == employer
 
     @pytest.mark.parametrize(
         "title",
@@ -214,4 +257,81 @@ class TestTheLivePagesThatProducedThem:
         )
         assert [(p.full_name, p.title) for p in people] == [
             ("Andreas Lang", "Managing Director")
+        ]
+
+
+class TestImprintFurnitureIsRemovedByMarkup:
+    """Headings and registry labels are stripped before the tree is flattened.
+
+    Two positional heuristics were tried first and each traded one failure for
+    another (D-080): a character gap kept "Externe Links", a word gap dropped
+    the last member of a real four-person board. The distinction is structural
+    and only exists while the DOM does.
+    """
+
+    @staticmethod
+    def _officers(html):
+        from app.extraction.imprint import extract_officers
+        from app.workers.handlers.buyers import _officer_to_candidate
+
+        return [
+            o.name
+            for o in extract_officers(html, source_url="https://x.de/impressum")
+            if _officer_to_candidate(o) is not None
+        ]
+
+    def test_a_heading_beside_an_imprint_is_not_an_officer(self):
+        html = (
+            "<p><strong>Vertreten durch den Geschäftsführer</strong>: Olaf Lassalle</p>"
+            '<header class="header-2628 h-2"><h2>Externe Links</h2></header>'
+        )
+        assert self._officers(html) == ["Olaf Lassalle"]
+
+    def test_a_registry_field_label_is_not_an_officer(self):
+        # Framen's imprint is a label/value list: the label sits in its own
+        # element and flattening put it on a line looking exactly like a name.
+        html = (
+            '<div class="legal_imprint_list_item">'
+            '<div class="c-paragraph u-color-faded-40"><p>Geschäftsführer</p></div>'
+            "<div class='c-paragraph'><p>Ingo Rieper</p></div></div>"
+            '<div class="legal_imprint_list_item">'
+            '<div class="c-paragraph u-color-faded-40"><p>Registered Office</p></div>'
+            "<div class='c-paragraph'><p>Berlin</p></div></div>"
+        )
+        names = self._officers(html)
+        assert "Registered Office" not in names
+
+    @pytest.mark.parametrize(
+        "label",
+        ["Registered Office", "District court", "TAX ID", "HRB ID", "IBAN",
+         "Sitz der Gesellschaft", "Handelsregister", "Amtsgericht"],
+    )
+    def test_every_registry_label_is_recognised(self, label):
+        from app.extraction.imprint import _REGISTRY_FIELD_LABEL
+
+        assert _REGISTRY_FIELD_LABEL.fullmatch(label) is not None
+
+    @pytest.mark.parametrize(
+        "role",
+        ["Managing Director & Founder-CEO", "Geschäftsführer",
+         "Vertretungsberechtigte Person", "Vorstand"],
+    )
+    def test_a_role_label_in_the_same_markup_is_kept(self, role):
+        # The same faded class carries role labels, which the extractor matches
+        # on. Removing the class wholesale deleted Framen's real officer.
+        from app.extraction.imprint import _REGISTRY_FIELD_LABEL
+
+        assert _REGISTRY_FIELD_LABEL.fullmatch(role) is None
+
+    def test_a_multi_officer_board_is_still_read_whole(self):
+        html = (
+            "<p>Vorstand: Anna Klein, Bernd Groß, Christiane Wagenknecht, "
+            "Dietrich Oberländer</p>"
+        )
+        names = self._officers(html)
+        assert "Dietrich Oberländer" in names, "the last member must survive"
+
+    def test_a_name_before_its_label_is_still_read(self):
+        assert self._officers("<p>Max Mustermann (Geschäftsführer)</p>") == [
+            "Max Mustermann"
         ]

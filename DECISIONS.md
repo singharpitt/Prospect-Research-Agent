@@ -1848,3 +1848,89 @@ Both halves are fixed together, because they must agree: acceptance refuses an
 inferred address outright, and `contactability` no longer calls it
 `PERSON_EMAIL`. Reporting a guess as a way to reach somebody is the same
 overclaim in a different field.
+
+## D-082 — Page furniture is removed by markup, before the tree is a string
+
+**Decision.** `_imprint_text` strips headings, nav, footers and asides, and
+removes definition-list labels naming a registry field, before flattening.
+
+**Why.** Two false officers survived every text-level rule. `Externe Links` sat
+in a `<header>`; `Registered Office` was a label whose value was "Berlin". Once
+the DOM is a string, a section title and a name are the same thing — and the two
+positional heuristics tried instead each traded one failure for another (D-080).
+
+**The narrow part matters.** The same markup class that carries registry labels
+also carries *role* labels — "Managing Director & Founder-CEO" — which the
+extractor matches on. Removing the class wholesale deleted Framen's real
+officer. Only labels matching a registry-field vocabulary are removed.
+
+Verified on six live imprints: every real officer preserved, including Exxeta's
+three-person board and Agma's two.
+
+## D-083 — A function is about its head noun; a company name is not
+
+**Decision.** After "of", a multi-word tail is an employer when its **last** word
+is not an ordinary business noun.
+
+**Why.** Last round I could not separate "Globex Industries" from "Talent
+Acquisition" and documented the gap rather than guess. The signal was in the
+wrong place: not the phrase, the head noun. A function is *about* acquisition,
+a chain, relations, an audit; a company name is about Globex, Face, McCain,
+Viant.
+
+Measured: **24 of 24 real functions preserved, 9 of 9 employers detected** —
+including the multi-word cases the previous round explicitly could not catch. A
+company whose name contains function words is still caught by its legal suffix
+("Data Science Ltd", "Supply Chain GmbH").
+
+Three live buyers are now correctly flagged that the old rule missed.
+
+## D-084 — The acquisition-priority score, and what it cannot yet prove
+
+**Decision.** A separate score — not ICP, not contactability, not completeness —
+ranking organizations by likely people-richness. It decides what to crawl next
+and nothing about acceptance.
+
+Weights, ordered by measured separation and rounded to fives:
+
+| Signal | Weight | Measured |
+|---|---:|---|
+| per-person URL | +40 | 3.9× buyers/org |
+| founder or owner visible | +25 | 4.6× buyers/org |
+| people/team page | +20 | 1.7× |
+| company contact published | +15 | 154 of 155 useful prospects |
+| statutory imprint | +10 | 2.4× |
+| more than one registered domain | **−20** | **0 direct contacts across 11 orgs** |
+
+Backtested across 143 organizations the bands are monotonic — 3.25, 2.32, 1.10,
+0.25 useful per organization — with all 10 direct contacts in the top two.
+
+**The limitation is recorded because it decides the next experiment.** Band A
+has 8.8 URLs fetched against band D's 1.4, so part of what the score measures is
+"we already looked here", and per-URL efficiency is *not* monotonic — band B
+beats band A. Three of the six signals are pre-crawl; three are not. The score
+ranks the existing corpus well and **its pre-crawl value is unproven**, which is
+precisely what the proposed pilot tests.
+
+**The negative signal is the one worth keeping.** Multi-domain organizations
+produce *more* buyers (2.64/org) and **zero** reachable people. Optimising buyer
+count would have selected for exactly the shape that has never produced a
+prospect, and every false attribution in the BVDW cohort came from one.
+
+## D-085 — There is no zero-cost source of SMB employee counts
+
+**Decision.** Company size stays unknown. The priority score is built without it.
+
+**Why.** Re-measured on a larger corpus, and the answer is the same as D-038.
+`numberOfEmployees` appears in JSON-LD on **3 of 93** organizations. Scanning 122
+company-owned documents for headcount phrasing produced **13 matches, of which
+two or three are real**: Redgate's "200,000 people" are users, Staffbase's
+"30,000+ employees" belong to a customer, Impact's "30 employees" is a bio about
+a former employer, Monzo's "250 people" is a promotion.
+
+The remaining candidate is the German *Bundesanzeiger*, which publishes filed
+annual accounts including an average employee count. Free to read, unevaluated,
+and it would need its own bounded experiment.
+
+Recorded as a limitation rather than worked around: the score uses buyer density
+and people-richness as observable proxies instead of inventing a headcount.

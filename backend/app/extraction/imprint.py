@@ -136,6 +136,27 @@ class ImprintContacts:
     phones: list[str] = field(default_factory=list)
 
 
+#: Field names an imprint uses to label a registry value. Each is followed by
+#: its value, and flattening the pair leaves the label looking like a line of
+#: its own -- which is how "Registered Office" became a Managing Director.
+_REGISTRY_FIELD_LABEL = re.compile(
+    r"(?:registered\s+office|register(?:ed)?\s+court|district\s+court|"
+    r"tax\s+id|vat(?:\s+id)?(?:\s+no\.?)?|hrb(?:\s+id)?|iban|bic|bank|"
+    r"email\s+address|phone|telephone|address|handelsregister|registergericht|"
+    r"sitz\s+der\s+gesellschaft|umsatzsteuer[\w-]*|steuernummer|"
+    r"amtsgericht|rechtsform|anschrift)",
+    re.IGNORECASE,
+)
+
+#: Elements whose text is page furniture rather than imprint content. Headings
+#: are included: an imprint states its facts in running text and labelled lines,
+#: and a heading above or beside that block is a section title.
+_NOT_IMPRINT_TEXT = (
+    "header", "nav", "footer", "aside", "script", "style", "noscript",
+    "h1", "h2", "h3", "button", "form", "figcaption",
+)
+
+
 def _imprint_text(html: str) -> str:
     """Readable text with block boundaries preserved.
 
@@ -146,8 +167,36 @@ def _imprint_text(html: str) -> str:
     from selectolax.parser import HTMLParser
 
     try:
-        text = HTMLParser(html).text(separator="\n")
+        tree = HTMLParser(html)
     except Exception:  # noqa: BLE001 - extraction is never allowed to fail a job
+        return ""
+
+    # Remove the page's furniture before flattening. A heading, a nav item or a
+    # footer link is never an officer, and once the tree is a string there is no
+    # way left to tell it from one: "Externe Links" sits in a <header> beside a
+    # real imprint block and became a Managing Director. Distance heuristics
+    # were tried instead and each traded one failure for another (D-080), so
+    # this uses the structure while it still exists.
+    for node in tree.css(", ".join(_NOT_IMPRINT_TEXT)):
+        node.decompose()
+
+    # Definition-list imprints state facts as label/value pairs -- "TAX ID" then
+    # "DE318241668", "Registered Office" then "Berlin". The label is a field
+    # name, never a person, and flattening the pair puts it on its own line
+    # where it looks exactly like one.
+    #
+    # Only labels that name a *registry field* are removed. The same markup
+    # carries role labels ("Managing Director & Founder-CEO"), which the
+    # extractor matches on, so removing the class wholesale deleted Framen's
+    # real officer along with the noise.
+    for item in tree.css("dt, [class*=imprint] [class*=faded], [class*=label]"):
+        text = re.sub(r"\s+", " ", (item.text(deep=True) or "")).strip()
+        if text and _REGISTRY_FIELD_LABEL.fullmatch(text):
+            item.decompose()
+
+    try:
+        text = tree.text(separator="\n")
+    except Exception:  # noqa: BLE001
         return ""
     text = text.translate(_INVISIBLE)
     lines = [re.sub(r"[ \t\xa0]+", " ", line).strip() for line in text.splitlines()]

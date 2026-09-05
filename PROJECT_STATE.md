@@ -86,12 +86,12 @@ None.
 | | |
 |---|---:|
 | organizations | 143 (119 qualified) |
-| buyers | 183 |
-| **useful human prospects** | **162** |
+| buyers | 176 |
+| **useful human prospects** | **155** |
 | direct person contacts | 10 |
 | distinct URLs fetched | 430 |
 | live invariants | 28, no violations |
-| tests | **1,462 passing, 0 failing** |
+| tests | **1,499 passing, 0 failing** |
 | commits | 47, pushed through `8a794ca` |
 
 **The product's unit of output is a useful human prospect**: a real person, a
@@ -107,7 +107,7 @@ personal email is one contactability state, not the definition of success
 | imprint_pilot_de | 20 | 59 | 36 | 35 | **0.593** | best measured |
 | greenhouse | 13 | 41 | 30 | 17 | 0.415 | enterprise-only, wrong ICP |
 | operator_list | 10 | 57 | 20 | 18 | 0.316 | hand-built, not automated |
-| imprint_scale_de | 50 | 138 | 69 | 65 | 0.471 | re-measured; **keep limited** |
+| imprint_scale_de | 50 | 138 | 62 | 58 | 0.420 | **filter before scaling** (D-084) |
 | dba_directory | 50 | 121 | 28 | 27 | 0.223 | keep limited |
 
 ## Known defects / limitations
@@ -115,7 +115,8 @@ personal email is one contactability state, not the definition of success
 | Item | Impact | Plan |
 |---|---|---|
 | **Company size is 5 of 143 (3%)** | The ICP is size-scoped, so every score is computed against an unknown. The single biggest data gap | JSON-LD gives 3; companies do not publish headcount in markup. Needs a registry |
-| **4 false attributions remain in the BVDW cohort** | Capitalised noun phrases with no structural signal separating them from names, plus one real person attributed to the wrong employer | Needs person-level corroboration across a company's own pages — a different mechanism (D-075) |
+| **5 false attributions remain in the BVDW cohort** | Capitalised noun phrases on non-imprint pages — case-study labels, a product name — plus one real person at the wrong employer. The markup approach that closed the imprint cases does not reach them | Needs person-level corroboration across a company's own pages (D-082) |
+| **No zero-cost source of employee counts** | Size is 5 of 143. JSON-LD carries it on 3 of 93; page text is 2–3 real out of 13 matches | Bundesanzeiger filed accounts, unevaluated (D-085) |
 | Industry is 3 of 143 | No company in the corpus uses a schema.org business subtype | Left unknown rather than guessed (D-064) |
 | ICP is 45/100 ATS-dependent | Ranks every prospect-producing company 23–38 and every barren one 70+ | Separate experiment, deliberately not bundled (D-049) |
 | Catch-all domains are not distinguished | Deliberate: no SMTP probing | Stays. Reported as `accept_all`, never `deliverable` |

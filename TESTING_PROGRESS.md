@@ -267,3 +267,17 @@ Every fix passed its own tests **and** a check against all 165 stored people
 before the review found it broken. The lesson is stated in D-078: the live
 corpus is the set the fixes were fitted to, so checking stored rows proves no
 regression on data already collected — not on data not yet seen.
+
+## SMB selection phase, 2026-09-06
+
+| # | Finding | Found by | Result |
+|---|---|---|---|
+| L-21 | `Externe Links` sat in a `<header>`; `Registered Office` was a registry label | DOM inspection | ✅ fixed, D-082 |
+| L-22 | Stripping the label class wholesale deleted Framen's real officer | re-running six live imprints | ✅ narrowed to registry-field labels |
+| L-23 | Multi-word employer tails uncatchable — the head noun separates them | measurement | ✅ fixed, D-083 |
+| L-24 | The priority score is partly a proxy for crawl depth | backtest | ⬜ recorded; the pilot tests it |
+| L-25 | 5 false attributions remain on non-imprint pages | zero-request re-run | ⬜ open |
+
+**Verified before trusting each rule:** every stored person and title re-checked
+against the new rules — zero rejected. Every real officer preserved across six
+live German imprints, including two multi-person boards.

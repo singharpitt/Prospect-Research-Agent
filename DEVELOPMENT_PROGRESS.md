@@ -149,3 +149,22 @@ company-contact coverage 91.3% → 96.2%.
 attributions remain against a criterion of zero. Verdict: keep BVDW limited;
 the statutory imprint becomes the preferred organization source with SMB
 selection to be designed separately.
+
+## M8 — SMB selection (2026-09-06)
+
+Research and design. **No new source, no new URL, no ICP change.**
+
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Imprint furniture removed by markup | `extraction/imprint.py` | ✅ | 20 | ⬜ |
+| Multi-word employer head-noun rule | `extraction/people.py` | ✅ | 21 | ⬜ |
+| Acquisition-priority score | `SMB_SELECTION_REVIEW.md` | design only | backtested | ⬜ |
+
+**Measured outcome.** Both remaining German heading classes closed by DOM
+context. Multi-word employers now caught — 24 of 24 functions preserved, 9 of 9
+employers detected, closing the gap D-078 documented rather than fixed.
+
+**The finding that shapes the next pilot:** BVDW's high-priority subset yields
+**2.92 useful prospects per organization, beating the hand-picked cohort's
+2.67.** The full membership underperforms only because 37 of 50 fall in the low
+band at 0.54. The source is useful; the selection was not.
