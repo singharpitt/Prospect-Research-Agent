@@ -27,6 +27,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.logging_setup import get_logger
@@ -293,22 +294,61 @@ def reap_expired_leases(session: Session, *, limit: int = 100) -> int:
 
     # Reclaimed jobs go to the back of their priority class rather than
     # retrying instantly -- a job that killed one worker may kill the next.
-    session.execute(
-        update(Job)
-        .where(Job.id.in_(ids))
-        .values(
-            status=JobStatus.PENDING.value,
-            locked_by=None,
-            locked_at=None,
-            lease_expires_at=None,
-            started_at=None,
-            run_after=now + timedelta(seconds=BACKOFF_BASE_SECONDS),
-            last_error="lease expired; worker presumed dead",
-        )
-        .execution_options(synchronize_session="fetch")
-    )
-    log.warning("job.leases_reaped", count=len(ids))
-    return len(ids)
+    # One statement per job, each in its own savepoint.
+    #
+    # A single bulk UPDATE was correct until two jobs shared a `dedup_key`:
+    # `uq_jobs_dedup_outstanding` covers `pending` only (D-046), so reclaiming
+    # both at once violates it, the whole transaction rolls back, and **no** job
+    # is freed. Observed live -- the reaper crash-looped for over an hour on two
+    # stuck `contact.acquire` jobs while every other expired lease went
+    # unreclaimed behind them. The mechanism that exists to make the queue
+    # survive a dead worker was itself unable to make progress.
+    #
+    # A duplicate is not an error worth failing on: the other job carrying that
+    # key is already back in the queue and will do the work. This one is
+    # finished rather than retried, so the queue stops holding a slot for it.
+    reaped = 0
+    for job_id in ids:
+        savepoint = session.begin_nested()
+        try:
+            session.execute(
+                update(Job)
+                .where(Job.id == job_id)
+                .values(
+                    status=JobStatus.PENDING.value,
+                    locked_by=None,
+                    locked_at=None,
+                    lease_expires_at=None,
+                    started_at=None,
+                    run_after=now + timedelta(seconds=BACKOFF_BASE_SECONDS),
+                    last_error="lease expired; worker presumed dead",
+                )
+                .execution_options(synchronize_session="fetch")
+            )
+            savepoint.commit()
+            reaped += 1
+        except IntegrityError:
+            savepoint.rollback()
+            session.execute(
+                update(Job)
+                .where(Job.id == job_id)
+                .values(
+                    status=JobStatus.DEAD.value,
+                    locked_by=None,
+                    locked_at=None,
+                    lease_expires_at=None,
+                    finished_at=now,
+                    last_error=(
+                        "lease expired; another outstanding job already holds "
+                        "this dedup key, so the work is queued elsewhere"
+                    ),
+                )
+                .execution_options(synchronize_session="fetch")
+            )
+            log.warning("job.lease_reap_deduplicated", job_id=str(job_id))
+
+    log.warning("job.leases_reaped", count=reaped, examined=len(ids))
+    return reaped
 
 
 def cancel_pending(session: Session, job_type: str) -> int:

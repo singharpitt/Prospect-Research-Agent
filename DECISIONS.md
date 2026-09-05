@@ -1625,3 +1625,33 @@ then failed the buyer classifier and dropped the person entirely — concentrate
 in exactly the German and Austrian imprints this work targets. The boundary now
 needs a four-letter word before the period, in a lookbehind so the word itself
 survives.
+
+## D-073 — The reaper must free what it can, not fail whole
+
+**Decision.** Expired leases are reclaimed one job at a time, each in its own
+savepoint. A job whose `dedup_key` is already held by another outstanding job is
+retired as `dead` rather than retried.
+
+**Why.** Found by checking a background task I had already reported as
+"actively working" — it was, an hour earlier, and had since stopped.
+
+Two `contact.acquire` jobs shared a `dedup_key`: a re-queue while the first was
+still in flight. `uq_jobs_dedup_outstanding` covers `pending` only (D-046), so
+reclaiming both in one bulk `UPDATE ... WHERE id IN (...)` violated it, the whole
+transaction rolled back, and **no** job was freed. The worker logged
+`UniqueViolation` every forty seconds for over an hour, and every other expired
+lease queued up behind it.
+
+The failure is the shape that matters: **the mechanism that exists to make the
+queue survive a dead worker was itself unable to make progress**, and it failed
+silently — the container stayed `healthy`, the job stayed `running`, and nothing
+surfaced except a warning in a log nobody was reading. A bulk statement is
+atomic, which is usually the point; here it meant one bad row poisoned the batch.
+
+Retiring the duplicate rather than retrying it is deliberate: the other job
+carrying that key is already back in the queue and will do the work, so a retry
+would either collide again or duplicate effort.
+
+Verified live — the two stuck jobs cleared to one `pending` and one `dead`
+immediately on restart, and mutation-tested: restoring the bulk update
+reproduces the `IntegrityError`.

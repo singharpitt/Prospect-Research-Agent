@@ -344,3 +344,73 @@ class TestDeduplicationSemantics:
 
         job = db.execute(select(Job).where(Job.job_type == "demo.work")).scalars().one()
         assert job.priority == 90.0
+
+
+class TestReapingSurvivesADuplicateDedupKey:
+    """The reaper must free what it can, not fail whole.
+
+    Two jobs sharing a `dedup_key` can both be stuck `running` -- a re-queue
+    while the first was still in flight. `uq_jobs_dedup_outstanding` covers
+    `pending` only (D-046), so reclaiming both in one statement violates it.
+    Observed live: a single bulk UPDATE rolled the whole transaction back, the
+    reaper crash-looped for over an hour, and every other expired lease stayed
+    stuck behind it. The mechanism that exists to survive a dead worker could
+    not make progress.
+    """
+
+    def _stuck(self, db, dedup_key, worker_id):
+        from datetime import timedelta
+
+        from app.jobq.queue import _now, enqueue
+        from app.models.ops import Job, JobStatus
+
+        job_id = enqueue(db, "contact.acquire", {"n": worker_id}, dedup_key=dedup_key)
+        db.commit()
+        job = db.get(Job, job_id)
+        job.status = JobStatus.RUNNING.value
+        job.locked_by = worker_id
+        job.lease_expires_at = _now() - timedelta(minutes=5)
+        db.commit()
+        return job_id
+
+    def test_a_duplicate_key_does_not_block_the_reaper(self, db):
+        from app.jobq.queue import reap_expired_leases
+        from app.models.ops import Job, JobStatus
+
+        first = self._stuck(db, "contact.acquire:same", "w1")
+        # The index only constrains `pending`, so a second row with the same key
+        # can legitimately exist while both are `running`.
+        second = db.get(Job, first)
+        duplicate = Job(
+            job_type="contact.acquire",
+            payload={"n": "w2"},
+            dedup_key="contact.acquire:same",
+            status=JobStatus.RUNNING.value,
+            locked_by="w2",
+            lease_expires_at=second.lease_expires_at,
+            priority=50.0,
+        )
+        db.add(duplicate)
+        db.commit()
+
+        reaped = reap_expired_leases(db)
+        db.commit()
+
+        assert reaped >= 1, "at least one job must return to the queue"
+        states = sorted(
+            str(j.status)
+            for j in db.query(Job).filter(Job.dedup_key == "contact.acquire:same")
+        )
+        # One back in the queue; the other retired rather than left `running`
+        # forever, because the work it represents is already queued.
+        assert "pending" in states
+        assert "running" not in states
+
+    def test_an_ordinary_expired_lease_is_still_reclaimed(self, db):
+        from app.jobq.queue import reap_expired_leases
+        from app.models.ops import Job, JobStatus
+
+        job_id = self._stuck(db, "contact.acquire:solo", "w1")
+        assert reap_expired_leases(db) == 1
+        db.commit()
+        assert str(db.get(Job, job_id).status) == str(JobStatus.PENDING)

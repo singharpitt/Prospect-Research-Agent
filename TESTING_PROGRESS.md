@@ -169,6 +169,11 @@ which is the argument for both, stated as evidence.
 | L-9 | `VAT ID No` and `Campina Ingredients` stored as buyers | live query | ✅ fixed, D-063 |
 | L-10 | **7 German page-furniture strings stored as buyers** | BVDW pilot | ⬜ open |
 | L-11 | **3 people attributed to the wrong employer ("CEO of Aligent")** | BVDW pilot | ⬜ open |
+| L-12 | Own-owner exemption let testimonials through on any non-comma separator | Opus review | ✅ fixed, D-068 |
+| L-13 | Field-label rule dropped every person on a `Name: Title` card | Opus review | ✅ fixed, D-069 |
+| L-14 | `numberOfEmployees` accepted a declared customer count | Opus review | ✅ fixed, D-070 |
+| L-15 | JSON-LD regex quadratic — 47s on one page | Opus review | ✅ fixed, D-071 |
+| L-16 | **The lease reaper crash-looped for an hour and freed nothing** | live worker log | ✅ fixed, D-073 |
 
 L-10 and L-11 are why the BVDW pilot fails its kill criteria. Both are recorded
 with a measured scope and a narrow fix; neither is fixed yet, because the pilot

@@ -91,7 +91,7 @@ None.
 | direct person contacts | 8 |
 | distinct URLs fetched | 430 |
 | live invariants | 28, no violations |
-| tests | **1,384 passing, 0 failing** |
+| tests | **1,386 passing, 0 failing** |
 | commits | 47, pushed through `8a794ca` |
 
 **The product's unit of output is a useful human prospect**: a real person, a
