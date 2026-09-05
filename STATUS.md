@@ -1,6 +1,6 @@
 # System Status — Prospect Research Agent
 
-**Last updated:** 2026-09-04 · measured live
+**Last updated:** 2026-09-05 · measured live
 **Verdict: Production V1 is NOT complete.** See §11 for the open gates.
 
 ---
@@ -12,7 +12,7 @@
 | [1](#1-what-this-is) | What this is | [8](#8-architecture) | Architecture |
 | [2](#2-running-it) | Running it | [9](#9-crawl-safety) | Crawl safety |
 | [3](#3-the-funnel) | The funnel | [10](#10-cost) | Cost |
-| [4](#4-why-27-buyers-are-unreachable) | Why 27 are unreachable | [11](#11-gates) | Gates |
+| [4](#4-why-103-buyers-are-unreachable) | Why 103 are unreachable | [11](#11-gates) | Gates |
 | [5](#5-the-contact-waterfall) | The contact waterfall | [12](#12-defects-worth-naming) | Defects worth naming |
 | [6](#6-source-yield) | Source yield | [13](#13-known-data-quality-gaps) | Data-quality gaps |
 | [7](#7-whats-being-built-next) | What's next | [14](#14-roadmap) | Roadmap · [15](#15-git) Git |
@@ -89,63 +89,68 @@ this machine.
 
 ## 3. The funnel
 
-Measured live from the database.
+Measured live from the database on 2026-09-05.
 
 ```
- 43  organizations discovered      (23 baseline + 20 imprint pilot)
- 56  domains verified
- 36  organizations qualified       (5 rejected · 2 unscored)
- 57  buyers identified
- 23  email addresses               (5 usable · the rest role mailboxes)
+ 93  organizations discovered      (43 baseline+imprint · 50 DBA pilot)
+ 91  domains verified
+ 82  organizations qualified
+109  buyers identified
 ─────────────────────────────────────
-  5  ACCEPTED PROSPECTS
- 52  missing contact
-  0  insufficient evidence
+  6  ACCEPTED PROSPECTS
+ 89  company contact only
+ 14  no contact
 ```
 
 | Conversion | Rate |
 |---|---|
-| organization → qualified | 84% |
-| qualified → ≥1 buyer | 61% |
-| **buyer → usable contact** | **8.8%** |
-| **buyer → accepted prospect** | **8.8%** |
+| organization → qualified | 88% |
+| qualified → ≥1 buyer | 37% |
+| **buyer → person contact** | **5.5%** |
+| **buyer → accepted prospect** | **5.5%** |
 
-**The ratio got worse, and that is the honest reading.** The imprint pilot (§7)
-added 20 organizations and 25 real Tier-1 buyers and produced **zero** contacts,
-so `missing_contact` grew from 27 to 52. The buyers are real; the ratio is the
-truth about them, and it is left visible rather than hidden by removing them.
+**The ratio got worse again, and that is the honest reading.** The DBA pilot
+(§6) added 50 organizations and 29 real buyers and produced **zero** person
+contacts. The buyers are real; the ratio is the truth about them, and they are
+left visible rather than removed to flatter the number.
 
-### The five that work, end to end
+### The six that work, end to end
 
 | Person | Organization | Contact | How it was obtained |
 |---|---|---|---|
 | Jason Fried | 37Signals | `jason@basecamp.com` | observed on a sibling domain |
 | Jeremy Keith | Clearleft | `jeremy@adactio.com` | company page → personal site |
 | Chris How | Clearleft | `chrishow101@gmail.com` | personal site |
-| Louise Ash | Clearleft | `louise.ash@clearleft.com` | observed on the company site |
-| Richard Rutter | Clearleft | booking link | `calendar.app.google/…` |
+| Louise Ash | Clearleft | `louise.ash@clearleft.com` | employer person page |
+| Richard Rutter | Clearleft | clagnut.com | personal site, non-email |
+| André Hellmann | Netzstrategen | `andre@netzstrategen.com` | employer page |
 
-**All five addresses were observed.** Every address in the database is
-`acquisition_method = observed`; no inferred address has ever been strong
-enough to accept.
+**Five of six were published by the person, not the company.** That is the
+finding five separate source experiments now agree on.
 
-## 4. Why 52 buyers are unreachable
+## 4. Why 103 buyers are unreachable
 
 `contact-gaps` runs a diagnosis over every buyer without a usable contact and
 answers one question: *would more work help?*
 
 | Gap | N | Share | More work? |
 |---|---|---|---|
-| `no_public_contact` | 35 | 67% | **No.** Every free strategy ran and found nothing |
-| `pattern_undetermined` | 12 | 23% | Yes — one more observed address at that domain |
-| `site_barely_crawled` | 5 | 10% | Yes — crawl more of the company's own site |
+| `no_public_contact` | 60 | 58% | **No.** Every free strategy ran and found nothing |
+| `pattern_undetermined` | 34 | 33% | Yes — one more observed address at that domain |
+| `domain_accepts_no_mail` | 9 | 9% | **No.** No email is possible; another channel or nothing |
 
-**17 of the 52 are still actionable.** The operator can see which, per person,
-in the contact queue (§2).
+**34 of the 103 are still actionable**, and every one of them needs the same
+thing: a single observed address at that domain from which a pattern can be
+learned. The operator can see which, per person, in the contact queue (§2).
+
+Note what `pattern_undetermined` does *not* license. A learned pattern produces
+an **inferred** address, which is never recorded as observed and never accepted
+as a person's email on a catch-all domain. Closing all 34 would not produce 34
+accepted prospects.
 
 **This is the finding, and it is uncomfortable.** thoughtbot, PostHog, Plausible,
-Dropbox, Stripe, Redgate and Scandit publish **no personal contact details
-anywhere on their own sites** — not on team, about, author or contact pages.
+Dropbox, Stripe, Redgate, Scandit and now 50 DBA member agencies publish **no
+personal contact details anywhere on their own sites** — not on team, about, author or contact pages.
 Crawling harder is not the answer. It was tested, and it is not the answer.
 
 ### The claim was audited, not trusted
@@ -188,13 +193,25 @@ confident enough (0.75). Budget: **5 requests per person**.
 |---|---|---|---|
 | `stored_pages` | 0 | 0.90 | Mines pages already fetched — free, no network, no block risk |
 | `person_page` | ≤2 | 0.90 | The company's own per-person page, via links or path templates |
-| `personal_site` | ≤3 | 0.85 | The site that page links to |
+| `personal_site` | ≤3 | 0.85 | The site that page links to — see the attribution rule below |
 | `domain_pattern` | 0 | **0.50** | Inference from ≥2 observed addresses at the domain |
 
 The pattern strategy is capped at 0.50 deliberately: an inferred address is an
 inference, and on a catch-all domain neither the address nor its acceptance was
 ever observed. It is too weak to ship on its own — which is exactly why it has
 never produced an accepted prospect here.
+
+**The third row carries the one rule that decides whether it is safe.** A page
+about a person links their site — and also their clients, their awards, their
+partners and their trade body. An address on a domain that *carries the
+person's name* is theirs whatever the local part reads, because the domain
+itself is the evidence. On a domain that merely appears as a link, the local
+part is the only evidence there is, and it must name them.
+
+Dropping that distinction is what produced this project's two false positives
+(D-053): a client project's `knockknock@` became a Managing Director's email,
+and a trade body's `enquiries@` became a founder's. Both pages named the person
+correctly. Neither published their address.
 
 **What actually works is the third row.** A company's per-person page links the
 person's own site, and people publish an address there because they *want* to be
@@ -220,26 +237,62 @@ most consumer connections, and many providers accept everything anyway.
 ## 6. Source yield
 
 The metric that decides where effort goes. Attributed to the source that
-**discovered** each organization.
+**discovered** each organization. Measured live 2026-09-05.
 
-| Source | Kind | Orgs | Qualified | Buyers | **Accepted** |
-|---|---|---|---|---|---|
-| `operator_list` | manual, smaller companies | 10 | 7 | 20 | **5** |
-| `greenhouse` | ATS boards | 13 | 10 | 12 | **0** |
+| Source | Kind | Orgs | Qual | Requests | Buyers | Person contacts | **Accepted** | **Acc/req** |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| `operator_list` | manual, small companies | 10 | 7 | 57 | 19 | 5 | **5** | **0.0877** |
+| `imprint_pilot_de` | German imprints | 20 | 18 | 57 | 35 | 1 | **1** | 0.0175 |
+| `dba_directory` | association directory | 50 | 41 | 116 | 29 | 0 | **0** | 0.0000 |
+| `greenhouse` | ATS boards | 13 | 10 | 41 | 26 | 0 | **0** | 0.0000 |
 
-**The finding this table exists to show:** Greenhouse discovers companies and
-finds buyers, then produces **zero** contacts and therefore zero prospects.
+**The finding this table exists to show:** every source discovers organizations
+and finds buyers. Only one produces reachable people, and it is the hand-written
+domain list — which is not an automated source at all.
 
-This is a **sourcing** conclusion, not a scoring one. Famous ATS boards are
-large companies, and the pipeline is not failing on them — it is correctly
-reporting that they publish nothing to find.
+Note that **buyers/request does not predict accepted/request.** Greenhouse has
+the highest buyer density in the table and has never produced a prospect. Buyer
+count is not a proxy for yield, which is why it is not the metric.
+
+The DBA pilot (`DBA_PILOT_RESULTS.md`) is the most recent and most complete
+test: one request bought 302 correctly-typed agencies, 61% of qualified ones
+published a people page, and **zero** published a person's contact details.
+That is now **five sources** hitting the identical wall — ATS companies, German
+imprints, personal sites, speaker pages, and agency directories — which no
+longer supports "we have not found the right source yet".
 
 ---
 
 ## 7. What's being built next
 
-Two hypotheses have now been tested and written up in full in
-`ACQUISITION_STRATEGY_R2.md`. Both failed, and the second failed usefully.
+**Five acquisition hypotheses have now been tested and refuted**, each written
+up in full. They are kept here because the pattern across them is the finding.
+
+| Hypothesis | Source | Result | Write-up |
+|---|---|---|---|
+| Agencies publish their people | thoughtbot &c. | refuted — 76 pages, 0 contacts | `ACQUISITION_STRATEGY_R2.md` |
+| Legal compulsion beats disclosure | DE/AT imprints | refuted — 22 officers, 0 contacts | `ACQUISITION_STRATEGY_R2.md` |
+| Personal sites are a discovery source | — | refuted — 1 employer, false | `PERSON_FIRST_ACQUISITION_DESIGN.md` |
+| Speaker pages are a discovery source | conferences | refuted — 75 people, 0 prospects | `EMPLOYER_ATTRIBUTION_EXPERIMENT.md` |
+| **Association directories are people-rich** | **DBA** | **refuted — 50 orgs, 29 buyers, 0 prospects** | **`DBA_PILOT_RESULTS.md`** |
+
+**The wall is in the same place every time.** The organization names its people
+and publishes one shared inbox. The DBA pilot is the sharpest version: it is the
+*best* organization source ever measured here — one request bought 302
+correctly-typed agencies, 61% of qualified ones published a people page — and it
+produced zero reachable people.
+
+The evidence no longer supports "we have not found the right source yet". It
+supports: **small companies publish their people and do not publish their
+people's contact details.** All six accepted prospects came from individuals who
+chose to publish their own address, not from companies that did it for them.
+
+The next question is therefore not which source. It is whether any contact route
+exists for a person whose employer publishes only `hello@`. Until that is
+answered, another organization source is another 116 requests for another 29
+unreachable people.
+
+### Earlier detail
 
 ### Tested: "agencies publish their people" — **refuted**
 
@@ -423,12 +476,17 @@ require one**, and the current implementation does not.
 | Performance | ✅ | 200k prospects: list 132 ms, search 0.19 ms, 567 MiB idle |
 | Backup — database | ✅ | restore **proven** into a scratch DB with row-count comparison |
 | Backup — evidence archive | ⚠️ | created and hashed, **never restore-tested** |
-| Data-quality review | ✅ | **22 executable invariants** (`app.cli validate`), each proved by a test that breaks it on purpose |
+| Data-quality review | ✅ | **26 executable invariants** (`app.cli validate`), each proved by a test that breaks it on purpose |
 | API contract | ✅ | every UI endpoint's status, content type and schema; frontend fetch paths matched against published routes |
-| **Independent review** | 🔶 | two passes; 11 defects fixed in the first, second pass under way |
+| Test isolation | ⚠️ | the suite shares a long-lived database; an interrupted run leaves locks that deadlock the next one (D-054) |
+| **Independent review** | 🔶 | three passes on individual change sets; the whole-tree review has not run |
 
-903 passing tests are **not** a substitute for the independent review. Tests
-encode what was already thought of; a review is for what was not.
+A passing suite is **not** a substitute for the independent review. Tests encode
+what was already thought of; a review is for what was not — and the evidence for
+that is direct. Of the seven defects closed in this round, **four were found in
+live data and three by independent review. None was found by a test.** The
+worst of them (D-055) would have destroyed an entire directory run and sat
+inside a code path with full test coverage.
 
 ### The three security findings, fixed
 
@@ -462,6 +520,61 @@ the fetch died on "exceeded 5 redirects" — looking exactly like the site
 blocking us. **It was answering us correctly.** The path is the server's
 namespace, so the canonicaliser stopped rewriting it. Re-running discovery
 recovered **37 pages and 5 buyers** that had never been reachable at all.
+
+**A linked domain was treated as the person's own site.** (D-053) The DBA
+pilot's first accepted prospect was false: `knockknock@thehealth.house` was
+accepted as the email of Gyuri Ruisz, Managing Director of Trafik Studio. His
+team page carries no address at all — it carries a portfolio image linking a
+client project. The rule that makes the personal-site strategy work, *an address
+on a person's own domain is theirs whatever the local part*, then donated a
+stranger's mailbox to a real person. The correct address, `gyuri@trafik.studio`,
+was in the directory listing the whole time. A second instance attributed
+`enquiries@dba.org.uk` — the trade body's own switchboard — to Lewis Woodham,
+because his employer's page carries a membership badge.
+
+**And the guard that should have caught it had never run.** Fixing the above
+required fixing a second defect first: `name_parts` was built from the person's
+name unchanged while the domain label was lowercased, so the comparison was
+`"Chris" in "chrishow"` — always False. The single signal that identifies a
+personal site had **never fired for any person in the project's life**. That is
+also why a score threshold could not fix it: measured live, `thehealth.house`,
+`adactio.com`, `clagnut.com`, `chrishow.co.uk` and `bigclient.com` all scored
+**0.60**, so a false positive and three accepted prospects were indistinguishable
+by score. The guard is a name match, not a threshold.
+
+**A flushed row does not survive somebody else's rollback.** (D-055) The
+directory adapter stored its source document with a flush and read
+`document.id` lazily inside the yield loop. The discovery handler rolls back on
+a bad candidate and continues — deliberately, so one malformed entry does not
+lose the batch — and after that rollback the ORM still hands back a UUID for a
+row that no longer exists. Every remaining candidate would have failed its
+foreign key. The defect inverts the exact guarantee it sits inside, and it did
+not fire in the pilot only because no member entry happened to be malformed.
+Found by independent review, not by any test.
+
+**A data-quality check that reports real people as defects.** (D-056) The new
+foreign-mailbox invariant filtered name tokens at `len >= 3`, which erases most
+Chinese, Korean and Vietnamese names outright — and an empty token set fell
+through to a violation, so "Bo Ng" with `bo@` was flagged as a false
+attribution. It stayed green only because all five person-linked emails happen
+to be Western and long.
+
+**A company's description came from somebody else's page.** (D-050) Enrichment
+selected the three *largest* documents attached to an organization, but
+second-hop pages hang off the same `organization_id`, so the biggest foreign
+page won: Thoughtbot's description was Twitch's, Clearleft's was Adactio's, and
+Sinnerschrader's was Accenture's. The stored provenance then read "the company's
+own meta description" — a false statement recorded as fact, which none of the
+invariants could detect because they all checked that a value *has* provenance,
+never that the provenance is true.
+
+**Email extraction manufactured addresses.** (D-051) `text(deep=True)` joins
+descendant text with nothing between it, so adjacent elements welded and the
+regex read across the boundary: `directorroisin@dynamo.ie`,
+`roisin@dynamo.iesiobhan`, `4533hello@bloom-london.comstay`. None of those
+strings appears on the page. They failed validation later, which is why this
+survived for the project's life — but the welding had also destroyed
+`richard.taylor@brandon-consultants.com`, a real named-person address.
 
 **A `tel:` href crashed a function required to be total.** Concatenating
 `tel:+18779762687` onto a base URL produced `https://thoughtbot.comtel:+1877…`,
@@ -512,10 +625,12 @@ Recorded rather than quietly tolerated.
 
 | Gap | Detail |
 |---|---|
-| **Country is mostly unknown** | Only 2 of 23 organizations have a `country_code`, yet the ICP is geography-scoped. Geography is currently contributing almost nothing to scoring, and the ICP is weaker than it appears |
-| **Headcount is inferred, not observed** | The ICP's own size criterion is a proxy. An unverified headcount already costs score, but a proxy that costs score is still a proxy |
-| 2 organizations stuck `active` | Neither qualified nor rejected — they need re-scoring |
+| **Headcount is observed nowhere** | **0 of 93** organizations have an `employee_count`. The ICP's size criterion is therefore a proxy on every single row, and `size_band` reads "unknown" for the entire corpus |
+| **45 of 100 ICP points are ATS-only** | `hiring_signal` (25) and `function_fit` (20) are unreachable without job postings, so the score measures ATS participation rather than fit. Every organization that ever produced a prospect scores 23–38; every one scoring 70+ has produced none (D-049) |
+| Country is now mostly known | 70 of 93 have a `country_code` — improved by the DBA cohort, which the association states as GB. Recorded as a weak hint, never as fact |
+| 3 organizations stuck `active` | Neither qualified nor rejected — they need re-scoring. All three produced accepted prospects, which is its own comment on the scorer |
 | Evidence archive never restored | §11. An untested backup is not a verified backup |
+| Test suite shares a database | D-054. An interrupted run leaves locks that deadlock the next one |
 
 ---
 
@@ -525,12 +640,13 @@ Ordered by measured impact. Reordered by §7's results.
 
 | | Work | Why now |
 |---|---|---|
-| 1 | **A person-keyed contact source** | §7: the only supported predictor is the individual's own web presence. Every accepted prospect came from it |
-| 2 | Close the 17 actionable gaps (§4) | 12 need one more observed address; 5 need more of the company's own site. Cheapest accepted prospects available |
-| 3 | Observed headcount | Removes the last inferred ICP criterion |
-| 4 | Country coverage (§13) | Only 2 of 43 organizations have one, and the ICP is geography-scoped |
+| 1 | **Answer the contact question, not the source question** | Five sources now agree the wall is the same: the company names its people and publishes one inbox. Adding a sixth source is not the experiment; establishing whether *any* route reaches a person behind `hello@` is |
+| 2 | **Recalibrate ICP as its own change** | 45 of 100 points are ATS-only (D-049). It ranks every prospect-producing company 23–38 and every barren one 70+. Deliberately excluded from the DBA pilot so the result stayed attributable; that pilot is now measured |
+| 3 | Observed headcount | 0 of 93 organizations have one; it is the last wholly inferred ICP criterion |
+| 4 | Sitemap support | D-052. The strongest people-surface signal — a per-person URL — is readable for one request, and the capability does not exist |
 | 5 | Evidence archive restore test | Closes the backup gate |
-| 6 | **Independent review → fix → retest** | Mandatory before V1 |
+| 6 | Test-suite database isolation | D-054. A suite whose failures are indistinguishable from regressions is not a safety net |
+| 7 | **Whole-tree independent review → fix → retest** | Mandatory before V1. Three change-set reviews have run; the tree review has not |
 
 **Reclassified, not discarded (D-035).** Every source is now graded in four
 roles independently — organization, buyer, identity-expansion, contact — because
@@ -543,12 +659,16 @@ queued as buyer/organization sources, not as contact sources.
 
 ## 15. Git
 
-**31 commits, none pushed** to
+**42 commits, none pushed** to
 `git@github.com:singharpitt/Prospect-Research-Agent.git`.
 
-Held deliberately. The independent review has not run, and **git history is not
-evidence that an implementation is complete**. Nothing will be pushed merely
-because commits exist.
+Held deliberately. **Git history is not evidence that an implementation is
+complete**, and nothing will be pushed merely because commits exist.
+
+An independent review has now run against the DBA pilot's changes and found
+three defects, including one that would have lost an entire directory run
+(D-055). That is a review of one change set, not the whole-tree review the V1
+gate requires.
 
 `.env` is not tracked and no secret is committed.
 
@@ -556,11 +676,12 @@ because commits exist.
 
 | | |
 |---|---|
-| Backend | 68 files · ~19,200 lines |
-| Tests | 31 files · ~7,200 lines · **1103 passing, 0 failing** |
+| Backend | 72 files · ~20,600 lines |
+| Tests | 34 files · ~8,700 lines · **1281 passing, 0 failing** (9 network-marked deselected) |
 | Frontend | 15 files · ~4,000 lines |
-| Database | 24 tables · locations and person_surfaces now populated |
-| Decisions documented | 34 (D-001…D-034) |
+| Database | 24 tables · 93 organizations · 109 buyers |
+| Live invariants | **26, no violations** |
+| Decisions documented | 57 (D-001…D-057) |
 
 ---
 

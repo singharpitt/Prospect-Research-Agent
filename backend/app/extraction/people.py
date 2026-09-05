@@ -128,6 +128,29 @@ _ROLE_LEADING_WORDS = frozenset(
 )
 
 
+#: Role nouns that are never surnames. Deliberately short: every entry must be
+#: a word no person is plausibly called, because a false entry here silently
+#: deletes a real buyer. Baker, Mason, Cook, Smith, Taylor, Carpenter, Marshall
+#: and Chandler are all occupations *and* surnames, and none of them belongs.
+#:
+#: Removed after review for failing that test: Founder (an attested English
+#: occupational surname, of exactly the Baker/Mason formation this list is
+#: supposed to exclude), Editor, Producer, Planner and Architect. Each is rare
+#: as a surname, but "rare" is not "never", and the same list is enforced
+#: against the live `people` table by an invariant -- so a real person carrying
+#: one would become a hard validation failure that could only be cleared by
+#: editing this list.
+_NEVER_A_SURNAME = frozenset(
+    {
+        "designer", "developer", "engineer", "manager", "director",
+        "officer", "consultant", "strategist", "specialist", "analyst",
+        "coordinator", "administrator", "supervisor", "intern", "assistant",
+        "executive", "copywriter", "illustrator", "animator",
+        "researcher",
+    }
+)
+
+
 def looks_like_person_name(text: str | None) -> bool:
     """Conservative check that a string is a personal name.
 
@@ -157,9 +180,18 @@ def looks_like_person_name(text: str | None) -> bool:
         return False
 
     # A job title whose head noun is not a buyer title still is not a person.
-    # Only the leading word is tested: occupation words make common surnames,
-    # and rejecting on the trailing one would discard Sarah Baker and Tom Mason.
+    # Only the leading word is tested against the broad list: occupation words
+    # make common surnames, and rejecting on the trailing one would discard
+    # Sarah Baker and Tom Mason.
     if tokens[0].lower().strip(".") in _ROLE_LEADING_WORDS:
+        return False
+
+    # The trailing word is tested against a much narrower set: role nouns that
+    # are not surnames in any naming tradition. "Social Media Designer" reached
+    # the corpus as a person with "Design Director" as their title, because its
+    # leading word was not listed -- and extending the leading list one word at
+    # a time only waits for the next unlisted prefix. Nobody is called Designer.
+    if tokens[-1].lower().strip(".") in _NEVER_A_SURNAME:
         return False
 
     # Place names are indistinguishable from personal names by shape, and an

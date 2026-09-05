@@ -1100,3 +1100,160 @@ could be. None of the 22 live invariants detect it, because every one of them
 checks that a populated field *has* provenance, not that the provenance is
 true. Selection must be restricted to documents whose host matches the
 organization's primary domain.
+
+## D-051 — An element boundary is a token boundary
+
+**Decision.** Email extraction reads page text with an explicit separator
+between elements, rather than relying on downstream validation to reject what
+the extractor should never have produced.
+
+**Why.** `selectolax`'s `text(deep=True)` joins descendant text with nothing
+between it, so adjacent elements welded into one run and the address regex read
+straight across the boundary. Measured live on the DBA benchmark:
+`directorroisin@dynamo.ie` (the title above), `roisin@dynamo.iesiobhan` (the
+name below), `4533hello@bloom-london.comstay` (a phone number's tail and the
+next word). None of those strings appears anywhere on the page — the extractor
+manufactured them.
+
+They failed validation later, so nothing invalid shipped, which is exactly why
+this went unnoticed for the project's life. It is not sufficient: a source whose
+value is per-person emails cannot depend on a downstream filter to clean up
+fabricated candidates, and on `brandon-consultants.com` the welding had hidden
+`richard.taylor@` entirely — a real named-person address, lost. After the fix
+dynamo.ie yields five real addresses instead of ten candidates of which five
+were invented.
+
+The no-parse fallback path strips tags to a space for the same reason; deleting
+them would recreate the defect on exactly the malformed pages that reach it.
+
+## D-052 — Sitemaps are the cheapest unexploited signal, and not part of this pilot
+
+**Decision.** Recorded as a follow-up, deliberately not built for the DBA pilot.
+
+**Why.** The strongest measured people-surface signal is a per-person URL path,
+worth 9.5× on acceptance rate (28.6% vs 3.0%), and a sitemap exposes those paths
+for a single request with no crawling. The codebase has no sitemap support at
+all and has never fetched one.
+
+It is excluded from this pilot on purpose. The pilot exists to measure whether
+an association directory yields accepted prospects; adding a new crawl
+capability at the same time would make the result unattributable to either
+change. Sitemap support is its own experiment, measured on its own.
+
+## D-053 — A linked domain is not the person's own site
+
+**Decision.** The personal-site strategy may accept an address that does not
+name the person only when the domain it sits on carries that person's name.
+On a domain merely linked from their page, the local part is the only evidence
+there is, and it must match.
+
+**Why.** The first accepted prospect the DBA pilot produced was false.
+`knockknock@thehealth.house` was accepted as the email of Gyuri Ruisz,
+Managing Director of Trafik Studio. His team page contains no address at all;
+it contains a portfolio image linking a client project. The strategy treated
+that outbound link as "his own site", and the rule that makes the strategy work
+-- an address on a person's own domain is theirs whatever the local part -- then
+donated a stranger's mailbox to a real person. The correct address,
+`gyuri@trafik.studio`, was sitting in the directory listing the whole time.
+
+**Why not a score threshold.** That was the first attempt and it does not work.
+Measured on the live candidates: thehealth.house 0.60, adactio.com 0.60,
+clagnut.com 0.60, chrishow.co.uk 0.60, bigclient.com 0.60. The false positive
+and three accepted prospects score identically, so every cut-off either admits
+the false positive or destroys the prospects. The score ranks which sites to
+try; it cannot answer whose site it is. Only a name in the domain can.
+
+**A second defect found on the way.** `name_parts` was built from the person's
+name unchanged while `label` was lowercased, so the test was `"Chris" in
+"chrishow"` -- always False. The name bonus had never fired in production for
+any person. Fixing the guard required fixing that first, which is why
+chrishow.co.uk now scores differently from clagnut.com when previously all
+candidates were indistinguishable.
+
+Jeremy Keith and Richard Rutter are unaffected: adactio.com and clagnut.com
+carry no name, remain candidates, and their addresses were accepted on local
+part (`jeremy@`, and Richard on a non-email surface).
+
+## D-054 — The test suite shares a database with everything else
+
+**Decision.** Recorded, not fixed. The full suite must be run as the only thing
+touching `pra_test`, and an interrupted run must have its connections cleared
+before the next one starts.
+
+**Why.** Twenty-five failures across `test_evidence.py` and `test_resolution.py`
+that pass individually turned out to be `psycopg.errors.DeadlockDetected` at
+fixture teardown, not logic errors: one connection holds `AccessExclusiveLock`
+for a `TRUNCATE` while another waits on `AccessShareLock` for a read, and
+neither yields.
+
+The trigger is concurrency on the shared test database. Killing an interrupted
+run leaves connections `idle in transaction` holding locks -- six were still on
+`pra_test` after several were stopped -- and the next run deadlocks against its
+own predecessor. A running worker container makes it likelier by adding a third
+party, but it is not the cause.
+
+This matters beyond convenience. The failures look exactly like real logic
+regressions: they name plausible invariants, appear only in full runs, and move
+between runs. Reading them as flakes teaches you to ignore a red suite; reading
+them as regressions makes you revert correct code. The suite should create and
+drop its own database per run rather than sharing a long-lived one.
+
+**First diagnosis was wrong.** Stopping the worker cut the failures from 25 to 2
+and I recorded that as the cause. It was a correlation: stopping the worker also
+took time, during which the stale connections cleared. `pg_stat_activity` showed
+what was actually holding the locks.
+
+## D-055 — A flushed document does not survive the caller's rollback
+
+**Decision.** The association-directory adapter commits the directory document
+before yielding any candidate, rather than relying on the flush inside
+`store_fetch_result`.
+
+**Why.** Found by independent review, not by any test. The discovery handler
+catches a failure on one candidate, calls `session.rollback()`, and continues to
+the next — a deliberate guarantee that "one malformed candidate must not lose
+the whole batch". The adapter read `document.id` lazily inside its yield loop.
+After a rollback the ORM still returns the UUID, but the row is gone, so every
+remaining candidate would carry a `raw_document_id` pointing at a deleted row
+and fail its foreign key in turn.
+
+The effect inverts the guarantee it was written to uphold: **one bad member
+entry would silently cost every remaining member of the directory**, reported
+only as N separate per-candidate errors. It did not fire in the pilot because no
+entry happened to be malformed. It was waiting for the first directory that had
+one.
+
+## D-056 — A name-matching rule must not assume a name is long, or ASCII, or unpunctuated
+
+**Decision.** `person_email_is_not_a_foreign_role_mailbox` compares every name
+token regardless of length, and flattens both the name and the local part to
+alphanumerics before comparing.
+
+**Why.** Found by independent review. The check filtered tokens at `len >= 3`,
+which erases most Chinese, Korean and Vietnamese names entirely — and an empty
+token set fell straight through to a violation, so "Bo Ng" with `bo@` was
+reported as a false attribution. Apostrophes were never stripped from the name
+while the local part had none, so "Anne O'Brien" could never match `aobrien@`.
+
+The invariant is severity `high`, so each of those would have been a hard
+failure on the first corpus containing a short or punctuated name. It stayed
+green only because there are five person-linked emails, all of them Western and
+long. A data-quality check that reports real people as defects is worse than no
+check: it trains the reader to ignore the output.
+
+## D-057 — "Rare" is not "never"
+
+**Decision.** Founder, Editor, Producer, Planner and Architect were removed from
+`_NEVER_A_SURNAME`. The list keeps only role nouns with no attested surname use.
+
+**Why.** Found by independent review. The list's own docstring requires every
+entry to be "a word no person is plausibly called", and Founder is an attested
+English occupational surname of exactly the Baker/Mason/Smith formation the
+docstring cites as the reason to be careful. The list contradicted its own
+stated criterion.
+
+The stakes are asymmetric in the usual direction but not harmlessly so: an
+invariant now enforces this list against the live `people` table, so a real
+person named Editor or Founder would not merely be dropped at extraction — they
+would become a hard validation failure that could only be cleared by editing
+this list. A guard that cannot be satisfied by correct data is a defect.

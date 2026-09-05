@@ -163,7 +163,7 @@ class TestPersonalSiteSelection:
         <a href="https://someconference.com/talks/x">A talk</a>
         """
         sites = PersonalSiteStrategy()._candidate_sites(self._context(html))
-        assert sites[0] == "adactio.com"
+        assert sites[0][0] == "adactio.com"
 
     def test_social_profiles_are_not_personal_sites(self):
         html = """

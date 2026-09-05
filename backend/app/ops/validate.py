@@ -447,6 +447,150 @@ def _domain_org_valid(session: Session):
     return len(rows), [r.hostname for r in rows]
 
 
+@check("company_metadata_comes_from_a_company_page", "high")
+def _description_is_the_companys_own(session: Session):
+    """A description must be derivable from a page the company published.
+
+    The read path is guarded, but a guard only holds for values written after
+    it exists. This asserts the property against the live table, which is where
+    the original defect was found: Thoughtbot's description was Twitch's and
+    Clearleft's was Adactio's, both stored with provenance claiming the page was
+    the company's own (D-050).
+
+    Only rows whose provenance names the page-metadata enricher are judged.
+    A description from an ATS listing is a different, legitimate source and is
+    not required to match a page on the company's own host.
+    """
+    from app.core.documents import company_hosts, speaks_for_company
+    from app.core.evidence_store import read_document
+    from app.core.org_enrichment import description_from_page
+    from app.models.evidence import RawDocument
+
+    offenders = []
+    rows = session.execute(
+        select(Organization).where(Organization.description.is_not(None))
+    ).scalars().all()
+
+    for org in rows:
+        provenance = (org.attribute_provenance or {}).get("description") or {}
+        if provenance.get("source") != "page_metadata":
+            continue
+        hosts = company_hosts(session, org.id)
+        supported = False
+        for document in session.execute(
+            select(RawDocument).where(RawDocument.organization_id == org.id)
+        ).scalars():
+            if not speaks_for_company(document, hosts):
+                continue
+            try:
+                html = read_document(document).decode("utf-8", errors="replace")
+            except (FileNotFoundError, OSError):
+                continue
+            value = description_from_page(html, source_url=document.url)
+            if value and value.value == org.description:
+                supported = True
+                break
+        if not supported:
+            offenders.append(f"{org.canonical_name}: {org.description[:60]}")
+
+    return len(offenders), offenders
+
+
+@check("provenance_does_not_overclaim_ownership", "high")
+def _provenance_makes_no_false_ownership_claim(session: Session):
+    """Stored provenance must not assert whose page a value came from.
+
+    The enricher cannot see whose site it read, so a detail reading "the
+    company's own meta description" was a claim it had no basis to make -- and
+    on two organizations it was simply false. The detail now records the URL,
+    which is checkable.
+    """
+    offenders = []
+    for org in session.execute(
+        select(Organization).where(Organization.attribute_provenance != {})
+    ).scalars():
+        for attribute, provenance in (org.attribute_provenance or {}).items():
+            detail = (provenance or {}).get("detail") or ""
+            if "company's own" in detail:
+                offenders.append(f"{org.canonical_name}.{attribute}: {detail}")
+    return len(offenders), offenders
+
+
+def _flatten(value: str) -> str:
+    """Lowercase and drop the separators that a local part omits.
+
+    An address writes "Anne O'Brien" as `aobrien` or `anne.obrien`; comparing
+    against the name unchanged never matches.
+    """
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+@check("person_email_is_not_a_foreign_role_mailbox", "high")
+def _person_email_not_foreign_role_mailbox(session: Session):
+    """A person's email must sit on their employer's domain or name them.
+
+    Anything else is a mailbox belonging to somebody else. Live failures:
+    `knockknock@thehealth.house` attributed to Gyuri Ruisz because his team page
+    linked a client project, and `enquiries@dba.org.uk` attributed to Lewis
+    Woodham because his employer's page carries a trade-body badge (D-053).
+    """
+    from app.core.normalize import registrable_domain
+    from app.models.person import Email, Person
+
+    offenders = []
+    rows = session.execute(
+        select(Person.full_name, Email.address, Organization.primary_domain)
+        .join(Email, Email.person_id == Person.id)
+        .join(Organization, Organization.id == Email.organization_id)
+        .where(Email.person_id.is_not(None))
+    ).all()
+
+    for full_name, address, primary_domain in rows:
+        local, _, domain = address.partition("@")
+        email_host = registrable_domain(domain) or domain
+        company_host = registrable_domain(primary_domain or "") or (primary_domain or "")
+        if email_host and company_host and email_host == company_host:
+            continue
+        # Off the employer's domain the local part has to name them. Every
+        # token counts, however short: a `len >= 3` filter erased Chinese,
+        # Korean and Vietnamese names entirely, leaving an empty token set that
+        # fell straight through to a violation -- so "Bo Ng" with `bo@` was
+        # reported as a false attribution. Separators are stripped from the
+        # name as well as the local part, or "Anne O'Brien" could never match
+        # `aobrien@`.
+        tokens = {
+            stripped
+            for t in (full_name or "").replace(".", " ").replace("-", " ").split()
+            if (stripped := _flatten(t))
+        }
+        flat = _flatten(local)
+        if tokens and any(t in flat for t in tokens):
+            continue
+        offenders.append(f"{full_name}: {address} (employer {primary_domain})")
+
+    return len(offenders), offenders
+
+
+@check("a_person_is_not_a_job_title", "high")
+def _person_is_not_a_job_title(session: Session):
+    """A stored person must still pass the name validator.
+
+    "Information Architect" and "Social Media Designer" both reached the corpus
+    as people with real titles attached. A fabricated buyer looks exactly like a
+    real one downstream, so this is asserted against the table rather than left
+    to the extractor's own tests.
+    """
+    from app.extraction.people import looks_like_person_name
+    from app.models.person import Person
+
+    offenders = [
+        name
+        for (name,) in session.execute(select(Person.full_name)).all()
+        if not looks_like_person_name(name)
+    ]
+    return len(offenders), offenders
+
+
 def validate(session: Session) -> Report:
     """Run every invariant against this database."""
     report = Report()

@@ -429,6 +429,13 @@ class PersonalSiteStrategy(ContactStrategy):
             "bsky.app", "dribbble.com", "behance.net", "threads.net",
             "goodreads.com", "amazon.com", "eventbrite.com", "meetup.com",
             "wikipedia.org", "crunchbase.com", "producthunt.com",
+            # Trade bodies and directories. A member agency links its
+            # association's badge from the same page that names its people, and
+            # the association's switchboard was attributed to a real person:
+            # enquiries@dba.org.uk became Lewis Woodham's email (D-053).
+            "dba.org.uk", "bima.co.uk", "designcouncil.org.uk", "d-and-ad.com",
+            "clutch.co", "sortlist.com", "designrush.com", "awwwards.com",
+            "trustpilot.com", "glassdoor.com", "indeed.com",
         }
     ) | BOOKING_HOSTS
     CONTACT_PATHS = ("", "/contact", "/about", "/contact-me", "/hire-me")
@@ -481,7 +488,15 @@ class PersonalSiteStrategy(ContactStrategy):
             return html[max(0, index - 3000) : index + 3000]
         return ""
 
-    def _candidate_sites(self, context: StrategyContext) -> list[str]:
+    def _candidate_sites(
+        self, context: StrategyContext
+    ) -> list[tuple[str, bool]]:
+        """Candidate sites, each flagged with whether its domain names the person.
+
+        The flag is the only thing that licenses accepting an address which does
+        not name them (see `run`), so it travels with the host rather than being
+        recomputed by the caller.
+        """
         from selectolax.parser import HTMLParser
 
         html = getattr(context, "person_page_html", "") or ""
@@ -494,9 +509,16 @@ class PersonalSiteStrategy(ContactStrategy):
 
         company_domain = registrable_domain(context.domain or "")
         first, last = _name_tokens(context.person)
-        name_parts = {p for p in (first, last) if p and len(p) >= 4}
+        # Lowercased to match `label`, which is. Without this the comparison
+        # was "Chris" in "chrishow" -- always False -- so a domain carrying the
+        # person's own name scored no better than a client link, and the one
+        # signal that identifies a personal site never fired.
+        name_parts = {p.lower() for p in (first, last) if p and len(p) >= 4}
 
         scored: dict[str, float] = {}
+        #: Hosts whose domain carries the person's name. Only these may donate
+        #: an address that does not match the person (see `run`).
+        name_bearing: set[str] = set()
         for anchor in tree.css("a[href]"):
             href = canonical_url(anchor.attributes.get("href") or "")
             if not href:
@@ -513,6 +535,7 @@ class PersonalSiteStrategy(ContactStrategy):
             # a name, so this is a bonus rather than a requirement.
             if any(part in label for part in name_parts):
                 score += 0.6
+                name_bearing.add(host)
             # A bare root link reads as "this is my site"; a deep link is a
             # reference to something on someone else's.
             if href.rstrip("/").count("/") <= 2:
@@ -524,7 +547,9 @@ class PersonalSiteStrategy(ContactStrategy):
             scored[host] = max(scored.get(host, 0.0), score)
 
         return [
-            h for h, score in sorted(scored.items(), key=lambda kv: -kv[1]) if score > 0
+            (h, h in name_bearing)
+            for h, score in sorted(scored.items(), key=lambda kv: -kv[1])
+            if score > 0
         ][: self.MAX_SITES]
 
     def run(self, context: StrategyContext) -> list[ContactCandidate]:
@@ -533,7 +558,16 @@ class PersonalSiteStrategy(ContactStrategy):
         found: list[ContactCandidate] = []
         person_page = getattr(context, "person_page_url", None)
 
-        for site in self._candidate_sites(context):
+        for site, carries_their_name in self._candidate_sites(context):
+            # Is this demonstrably *this person's* site, or merely a domain
+            # their page links to? A team page links clients, projects, awards
+            # and partners, and every one of those scores the same as a real
+            # personal site -- measured: thehealth.house, chrishow.co.uk,
+            # adactio.com, clagnut.com and bigclient.com all score 0.60. The
+            # score cannot separate them, so it is not the instrument. Only a
+            # name in the domain is direct evidence that the site is theirs,
+            # and it is the sole thing that licenses accepting an address whose
+            # local part does not name them (D-053).
             for path in self.CONTACT_PATHS:
                 if not context.spend():
                     return found
@@ -543,10 +577,15 @@ class PersonalSiteStrategy(ContactStrategy):
 
                 for address in extract_emails(result.text):
                     affinity = address_matches_person(address, context.person)
-                    on_own_domain = registrable_domain(address.partition("@")[2]) == site
                     # An address on the person's own domain is theirs even when
                     # the local part is not their name — "hello@adactio.com" on
-                    # Jeremy Keith's own site reaches Jeremy Keith.
+                    # Jeremy Keith's own site reaches Jeremy Keith. That holds
+                    # only where the site is demonstrably theirs; on a merely
+                    # linked domain the local part is the only evidence there is.
+                    on_own_domain = (
+                        carries_their_name
+                        and registrable_domain(address.partition("@")[2]) == site
+                    )
                     if affinity < 0.6 and not on_own_domain:
                         continue
 

@@ -124,12 +124,17 @@ def city_from_address(
     return None
 
 
-def description_from_page(html: str) -> FieldValue | None:
+def description_from_page(html: str, *, source_url: str | None = None) -> FieldValue | None:
     """The company's own one-line description of itself.
 
     This is *not* an industry and is never stored as one. It is the company's
     marketing summary, which is genuinely useful context on a prospect record
     and completely useless as a classification.
+
+    ``source_url`` is recorded in the provenance so the claim can be checked
+    against the page that made it. The caller is responsible for only passing
+    pages the company actually published -- this function reads whatever HTML it
+    is given and cannot tell whose site it came from.
     """
     from selectolax.parser import HTMLParser
 
@@ -148,12 +153,15 @@ def description_from_page(html: str) -> FieldValue | None:
         text = (node.attributes.get(attribute) or "").strip()
         text = re.sub(r"\s+", " ", text)
         if 20 <= len(text) <= 400:
+            detail = "meta description"
+            if source_url:
+                detail = f"meta description on {source_url}"
             return FieldValue(
                 value=text,
                 source="page_metadata",
                 state="observed",
                 confidence=0.7,
-                detail="the company's own meta description",
+                detail=detail,
             )
     return None
 

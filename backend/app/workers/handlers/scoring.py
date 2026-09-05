@@ -117,6 +117,7 @@ def _remember(organization: Organization, attribute: str, field) -> None:
 
 def _recover_fields_from_stored(session: Session, organization: Organization) -> list[str]:
     """Fill empty organization fields from pages already fetched. No network."""
+    from app.core.documents import distinct_documents
     from app.core.evidence_store import read_document
     from app.core.org_enrichment import (
         city_from_address,
@@ -168,18 +169,20 @@ def _recover_fields_from_stored(session: Session, organization: Organization) ->
             recovered.append("city")
 
     if not organization.description:
-        documents = session.execute(
-            select(RawDocument)
-            .where(RawDocument.organization_id == organization.id)
-            .order_by(RawDocument.byte_size.desc())
-            .limit(3)
-        ).scalars().all()
+        # Company-owned pages only. Second-hop pages -- a founder's personal
+        # site, a third-party write-up -- hang off the same organization_id
+        # because that link is a real fact, but they are not the company
+        # speaking about itself. Selecting by size alone gave Thoughtbot
+        # Twitch's description and Clearleft Adactio's (D-050).
+        documents = distinct_documents(
+            session, organization.id, limit=3, company_owned_only=True
+        )
         for document in documents:
             try:
                 html = read_document(document).decode("utf-8", errors="replace")
             except (FileNotFoundError, OSError):
                 continue
-            description = description_from_page(html)
+            description = description_from_page(html, source_url=document.url)
             if description:
                 organization.description = description.value
                 _remember(organization, "description", description)

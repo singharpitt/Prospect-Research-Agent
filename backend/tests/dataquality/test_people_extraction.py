@@ -441,3 +441,43 @@ class TestAJobTitleIsNotAPerson:
     )
     def test_a_real_person_with_an_occupation_surname_survives(self, name):
         assert looks_like_person_name(name)
+
+
+class TestJobTitlesAreNotPeople:
+    """A title that reaches the corpus as a person is a fabricated buyer."""
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Social Media Designer",
+            "Information Architect",
+            "Design Director",
+            "Senior Developer",
+            "Account Manager",
+            "Creative Strategist",
+            "Product Owner",
+        ],
+    )
+    def test_a_job_title_is_not_a_person(self, title):
+        from app.extraction.people import looks_like_person_name
+
+        assert looks_like_person_name(title) is False
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # Occupation surnames: the reason the trailing-word list is short.
+            "Sarah Baker", "Tom Mason", "John Cook", "Anna Smith",
+            "Emma Taylor", "James Carpenter", "Kate Marshall",
+            # Rarer occupational surnames, removed from the list after review
+            # for being attested rather than impossible.
+            "Mary Editor", "Anne Producer", "Paul Architect", "Kate Planner",
+            # Real people already in the corpus.
+            "Chris How", "Jeremy Keith", "Richard Rutter", "Gyuri Ruisz",
+            "Lewis Woodham", "Chad Pytel", "Ran Craycraft",
+        ],
+    )
+    def test_real_names_survive(self, name):
+        from app.extraction.people import looks_like_person_name
+
+        assert looks_like_person_name(name) is True

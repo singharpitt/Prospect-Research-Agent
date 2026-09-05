@@ -101,7 +101,22 @@ def db_engine() -> Iterator[Engine]:
 
 @pytest.fixture
 def db(db_engine: Engine) -> Iterator[Session]:
-    """Function-scoped session. Every test starts from an empty schema."""
+    """Function-scoped session. Every test starts from an empty schema.
+
+    The schema is emptied *before* the test rather than after. Truncating on
+    teardown deadlocked: a test taking both `db` and `second_db` has its `db`
+    torn down first, and the TRUNCATE then waited for an AccessExclusiveLock
+    while `second_db`'s connection still held its transaction open. Neither
+    yields, and the failure surfaces far away as a dozen unrelated tests
+    failing only in a full run (D-054).
+
+    Cleaning up-front gives the same guarantee -- every test starts empty --
+    and removes the ordering requirement entirely, because by the time the next
+    test runs every session from the previous one is closed. `_truncate_all`
+    additionally sets a lock timeout so a stray holder fails fast and names
+    itself rather than hanging the run.
+    """
+    _truncate_all(db_engine)
     maker = sessionmaker(bind=db_engine, autoflush=False, expire_on_commit=False, future=True)
     session = maker()
     try:
@@ -109,7 +124,6 @@ def db(db_engine: Engine) -> Iterator[Session]:
     finally:
         session.rollback()
         session.close()
-        _truncate_all(db_engine)
 
 
 def _truncate_all(engine: Engine) -> None:
@@ -120,6 +134,10 @@ def _truncate_all(engine: Engine) -> None:
     which a transaction-wrapped test cannot provide.
     """
     with engine.begin() as conn:
+        # Fail fast rather than hang. Without this a connection left open by a
+        # previous test blocks the TRUNCATE indefinitely, and the run stalls
+        # with no indication of which test is responsible.
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
         tables = [
             r[0]
             for r in conn.execute(

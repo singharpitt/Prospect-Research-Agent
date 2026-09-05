@@ -17,6 +17,10 @@ from app.core.normalize import normalize_hostname
 
 EXTRACTOR_VERSION = "1"
 
+#: Used only on the no-parse fallback path, so that removing markup separates
+#: adjacent text rather than joining it.
+_TAG_RE = re.compile(r"<[^>]*>")
+
 _EMAIL_RE = re.compile(
     r"\b[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.\-]{1,255}\.[a-zA-Z]{2,24}\b"
 )
@@ -104,9 +108,18 @@ def extract_emails(html: str, *, restrict_to_domain: str | None = None) -> set[s
                 found.add(address.lower())
 
         body = tree.body or tree.root
-        text = body.text(deep=True) if body is not None else ""
+        # `separator` is not cosmetic. Without it selectolax joins descendant
+        # text with nothing between, so adjacent elements weld into one run and
+        # the regex reads straight across the boundary: a name in the cell above
+        # an address produced "directorroisin@dynamo.ie", and the name below it
+        # produced "roisin@dynamo.iesiobhan". Both are manufactured strings that
+        # never appeared on the page. An element boundary is a token boundary.
+        text = body.text(deep=True, separator=" ") if body is not None else ""
     else:
-        text = html
+        # No parse: fall back to the raw markup, where tags themselves separate
+        # adjacent text. Stripping them without a separator would recreate the
+        # welding this guard exists to prevent.
+        text = _TAG_RE.sub(" ", html)
 
     text = _deobfuscate(text[:400_000])
     for match in _EMAIL_RE.finditer(text):
