@@ -1427,3 +1427,50 @@ both fabrications are eight and nine.
 The cap was initially applied without the trim and **broke an existing test**:
 "Chief Technology Officer. The office is in New York" is a genuine title with a
 sentence stuck to it. Trimming first keeps it.
+
+## D-064 — The company's own structured data, read for nothing
+
+**Decision.** `Organization` and `LocalBusiness` JSON-LD is parsed from
+already-stored, company-owned pages. Zero network requests.
+
+**Why.** Measured: 45 of 93 organizations carry a company node, and none of it
+had ever been read. It is the company describing itself in machine-readable
+form, so it is `observed` rather than inferred, and nothing has to be guessed
+out of prose -- which matters because guessing out of prose is exactly what was
+measured and rejected before (D-038).
+
+Live gain across the corpus, at no request cost:
+
+| Field | Before | After |
+|---|---:|---:|
+| founded_year | 0 | 15 |
+| headquarters_address | 23 | 40 |
+| contact_email | 46 | 49 |
+| phone | 42 | 46 |
+| employee_count | 0 | 3 |
+| industry | 0 | 3 |
+
+**Three refusals are the point of the module.**
+
+*Headcount* is read only from `numberOfEmployees`, only when it is a plain
+number, and never from text. "50-200", "over 300" and "several hundred" all
+leave the field unknown, because picking an end of a range invents precision the
+source did not state.
+
+*Industry* is read only from a closed vocabulary of schema.org business
+subtypes. Two live cases forced this: Map Project Office types its node
+`["Person", "Organization"]`, and taking the first non-generic entry stored an
+industry of **"Person"**; and a generic `Organization` means "a company", which
+is not an industry. Measured consequence: **no company in the corpus uses a
+business subtype**, so industry from JSON-LD yields 3 of 93 and the honest
+answer is that this field is mostly unavailable from this source.
+
+*`sameAs`* is company-level and cannot become a person's professional URL.
+273 links across 28 organizations are almost entirely company profiles --
+Instagram 44, LinkedIn 43, Facebook 34 -- and `CompanyFacts` has no person-level
+field at all, so there is nowhere for one to be written by accident.
+
+Address quality is visibly better than the existing free-text path: all 17
+JSON-LD addresses are well-formed, while several of the 23 pre-existing ones
+absorbed neighbouring text ("Waldhofer Str. 10269123 Heidelberg: +49 6221…").
+Those are older and unrelated, and are left alone.

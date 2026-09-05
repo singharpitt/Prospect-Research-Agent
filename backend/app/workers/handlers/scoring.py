@@ -129,6 +129,11 @@ def _recover_fields_from_stored(session: Session, organization: Organization) ->
 
     recovered: list[str] = []
 
+    # Structured data first. It is the company describing itself in
+    # machine-readable form, which beats anything read out of prose, and it
+    # costs no request because the pages are already on disk.
+    recovered += _recover_from_structured_data(session, organization)
+
     # The city belongs on a Location row, not on a new organization column.
     # The table has existed since the initial schema and has never held a row:
     # twenty-seven postal addresses were sitting in a free-text field while the
@@ -188,6 +193,75 @@ def _recover_fields_from_stored(session: Session, organization: Organization) ->
                 _remember(organization, "description", description)
                 recovered.append("description")
                 break
+
+    return recovered
+
+
+def _recover_from_structured_data(session: Session, organization: Organization) -> list[str]:
+    """Company facts the company published as schema.org markup.
+
+    Company-owned pages only, for the same reason the description is
+    (D-050): a second-hop page carries somebody else's structured data.
+    """
+    from app.core.company_jsonld import company_facts_from_page
+    from app.core.documents import distinct_documents
+    from app.core.evidence_store import read_document
+
+    recovered: list[str] = []
+
+    for document in distinct_documents(
+        session, organization.id, limit=4, company_owned_only=True
+    ):
+        try:
+            html = read_document(document).decode("utf-8", errors="replace")
+        except (FileNotFoundError, OSError):
+            continue
+
+        facts = company_facts_from_page(html, source_url=document.url)
+
+        if facts.employee_count is not None and organization.employee_count is None:
+            organization.employee_count = int(facts.employee_count.value)
+            _remember(organization, "employee_count", facts.employee_count)
+            recovered.append("employee_count")
+
+        if facts.founded_year is not None and organization.founded_year is None:
+            organization.founded_year = int(facts.founded_year.value)
+            _remember(organization, "founded_year", facts.founded_year)
+            recovered.append("founded_year")
+
+        if facts.industry is not None and not organization.industry:
+            organization.industry = facts.industry.value
+            _remember(organization, "industry", facts.industry)
+            recovered.append("industry")
+
+        if facts.telephone is not None and not organization.phone:
+            organization.phone = facts.telephone.value
+            _remember(organization, "phone", facts.telephone)
+            recovered.append("phone")
+
+        if facts.email is not None and not organization.contact_email:
+            # A company mailbox, recorded as one. It is never attached to a
+            # person, and the field it lands in cannot be read as a person's.
+            organization.contact_email = facts.email.value
+            _remember(organization, "contact_email", facts.email)
+            recovered.append("contact_email")
+
+        if facts.address is not None and not organization.headquarters_address:
+            organization.headquarters_address = facts.address.value
+            _remember(organization, "headquarters_address", facts.address)
+            recovered.append("headquarters_address")
+
+        if facts.description is not None and not organization.description:
+            organization.description = facts.description.value
+            _remember(organization, "description", facts.description)
+            recovered.append("description")
+
+        # `sameAs` is deliberately not stored on a person. A company's LinkedIn
+        # page is the company's, and writing it into a professional_url field
+        # would claim an ownership that does not exist.
+
+        if recovered:
+            break
 
     return recovered
 
