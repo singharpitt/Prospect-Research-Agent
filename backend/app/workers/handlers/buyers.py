@@ -54,7 +54,7 @@ from app.extraction.people import (
 from app.jobq import enqueue
 from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
-from app.models.base import BuyerTier, DomainStatus, OrgStatus
+from app.models.base import BuyerTier, DomainStatus, EmailStatus, OrgStatus
 from app.models.evidence import Source
 from app.models.ops import Job
 from app.models.organization import Domain, Organization
@@ -474,6 +474,40 @@ def _store_contact_details(
         organization.contact_email = role_mailboxes[0][:255]
 
 
+def _store_organization_email(
+    session: Session,
+    organization: Organization,
+    source: Source | None,
+    assessment,
+) -> None:
+    """Keep a role mailbox found beside a person — as the company's."""
+    from app.models.person import Email
+
+    existing = session.execute(
+        select(Email).where(
+            Email.organization_id == organization.id,
+            Email.address == assessment.address,
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        return
+    session.add(
+        Email(
+            organization_id=organization.id,
+            person_id=None,
+            address=assessment.address,
+            local_part=assessment.local_part,
+            domain=assessment.domain,
+            origin="observed",
+            acquisition_method="observed",
+            status=EmailStatus.ROLE_ACCOUNT,
+            is_role_account=True,
+            syntax_valid=True,
+            confidence=0.4,
+        )
+    )
+
+
 def _store_person_email(
     session: Session,
     organization: Organization,
@@ -498,6 +532,15 @@ def _store_person_email(
     acquisition = (candidate.extras or {}).get("acquisition", "observed")
     assessment = assess(address, skip_dns=True)
     if not assessment.syntax_valid or assessment.is_disposable:
+        return
+
+    # A shared mailbox standing near a name is not that person's address. The
+    # contact strategies have carried this guard for a while; this path had
+    # not, and it attached info@muz.li — a role mailbox on an unrelated
+    # domain — to a "person" who was himself a job title. It is recorded
+    # against the organization instead, which is what it actually is.
+    if assessment.is_role_account:
+        _store_organization_email(session, organization, source, assessment)
         return
 
     existing = session.execute(

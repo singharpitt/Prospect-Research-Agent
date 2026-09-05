@@ -104,6 +104,30 @@ def tidy_person_name(text: str | None) -> str:
     return (text or "").strip().strip(",;:.–—|·").strip()
 
 
+#: Words that begin a job title and never a given name. The name validator
+#: already rejects anything that classifies as a *buyer* title, which catches
+#: "Chief Executive Officer" — but "Information Architect", "Project Manager"
+#: and "Product Owner" classify as non-buyer and sailed through, so a role
+#: became a human being. Observed live: an "Information Architect" at Clearleft
+#: acquired info@muz.li as a personal contact.
+#:
+#: Only the *leading* word is tested. Occupation words make common surnames —
+#: Baker, Carpenter, Cook, Mason, Turner, Archer — and rejecting on the trailing
+#: word would throw away real people.
+_ROLE_LEADING_WORDS = frozenset(
+    {
+        "information", "project", "product", "program", "programme", "account",
+        "business", "technical", "general", "managing", "associate", "principal",
+        "digital", "creative", "executive", "operations", "marketing", "sales",
+        "engineering", "data", "quality", "service", "support", "content",
+        "brand", "community", "financial", "human", "customer", "client",
+        "solution", "solutions", "systems", "software", "security", "delivery",
+        "portfolio", "regional", "national", "global", "senior", "junior",
+        "assistant", "deputy", "interim", "acting", "lead", "staff",
+    }
+)
+
+
 def looks_like_person_name(text: str | None) -> bool:
     """Conservative check that a string is a personal name.
 
@@ -130,6 +154,12 @@ def looks_like_person_name(text: str | None) -> bool:
 
     lowered = {t.lower().strip(".") for t in tokens}
     if lowered & _NON_NAME_TOKENS:
+        return False
+
+    # A job title whose head noun is not a buyer title still is not a person.
+    # Only the leading word is tested: occupation words make common surnames,
+    # and rejecting on the trailing one would discard Sarah Baker and Tom Mason.
+    if tokens[0].lower().strip(".") in _ROLE_LEADING_WORDS:
         return False
 
     # Place names are indistinguishable from personal names by shape, and an

@@ -309,14 +309,84 @@ No contact was attached to anybody. Nothing was persisted from this probe.
 
 ---
 
+## Phase 4 — re-running the cohort with the web reachable
+
+### Why
+
+The NAT64 defect meant 73 of 122 hosts were unreachable. Every "this company
+publishes nothing" conclusion drawn while that was true had to be re-tested
+rather than trusted.
+
+### What was run
+
+Full buyer discovery over all 38 qualified organizations, then the complete
+contact waterfall over all 76 buyers without a person-level contact, then
+prospect evaluation.
+
+| | Before | After | Gain |
+|---|---|---|---|
+| raw documents | 1099 | 1195 | +96 fetches |
+| **distinct URLs** | 146 | **149** | **+3** |
+| buyers | 81 | 82 | +1 |
+| person emails | 5 | **5** | **0** |
+| identity surfaces | 3 | **3** | **0** |
+| **accepted prospects** | **6** | **6** | **0** |
+
+**Requests spent: 96.**
+
+### The answer
+
+**The earlier conclusions were not artefacts.** 96 requests produced three new
+distinct URLs and no contacts. The companies in this cohort genuinely publish
+nothing at the person level, and the NAT64 blocking was not what hid it — the
+hosts we crawl were already in the corpus and already reachable.
+
+What NAT64 was blocking was **everything we had not crawled yet**: eight of the
+twelve personal sites in the Phase 3 probe, `stripe.com`, `figma.com`,
+`red-gate.com`. It is a capability restored for future acquisition, not a
+discovery about this cohort.
+
+### What the re-run did surface — a CRITICAL invariant violation
+
+The live validator went red for the first time:
+
+```
+[CRITICAL] role_mailbox_is_not_a_person_contact  ×1
+           Information Architect -> info@muz.li
+```
+
+Two defects compounded:
+
+1. **A job title became a person.** The name validator rejects candidates that
+   classify as a *buyer* title, which catches "Chief Executive Officer" — but
+   "Information Architect", "Project Manager" and "Product Owner" classify as
+   non-buyer and passed. Now rejected on a leading-word vocabulary, tested
+   against real people with occupation surnames (Sarah Baker, Tom Mason, Grace
+   Hopper) so they are not thrown away with them.
+
+2. **A role mailbox was attached to a person.** `_store_person_email` had no
+   role-account guard — the contact strategies have carried one for a while,
+   this path had not — so `info@muz.li`, a shared mailbox on an entirely
+   unrelated domain, became a "personal" contact. It is now stored against the
+   organization, which is what it is.
+
+Both rows were corrected and the validator is green again.
+
+**This is the invariant suite paying for itself.** Nothing failed, no job
+errored, 1155 tests were passing, and a role mailbox on a stranger's domain was
+sitting on a fictional person. The only thing that noticed was an assertion
+about live data.
+
+---
+
 ## Running totals
 
 | | |
 |---|---|
-| buyers | 66 → **81** |
+| buyers | 66 → **80** |
 | accepted prospects | **6** (unchanged) |
-| **new accepted prospects from Phases 1 and 1b** | **0** |
-| requests consumed | **27** |
+| **new accepted prospects, all phases** | **0** |
+| requests consumed | **146** (27 + 23 probe + 96 re-run) |
 | blocked hosts | 0 new (5 total, pre-existing) |
 | failures | 0 |
 | **cost per new accepted prospect** | **undefined — none were produced** |

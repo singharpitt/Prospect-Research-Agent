@@ -408,3 +408,36 @@ class TestPolicyIntegration:
         names = {p.full_name for p in kept}
         assert {"Ada Okonkwo", "Bruno Keller"} <= names
         assert "Dmitri Volkov" not in names
+
+
+class TestAJobTitleIsNotAPerson:
+    """The validator rejected titles that classify as *buyer* titles, so
+    "Chief Executive Officer" was caught and "Information Architect" was not —
+    it classifies as non_buyer and sailed through. Live consequence: an
+    "Information Architect" at Clearleft became a person and then acquired
+    info@muz.li, a role mailbox on an unrelated domain, as a personal contact.
+    """
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Information Architect", "Project Manager", "Product Owner",
+            "Account Executive", "Business Analyst", "Customer Success",
+            "Technical Lead", "Delivery Manager", "Senior Consultant",
+        ],
+    )
+    def test_a_role_phrase_is_not_a_name(self, title):
+        assert not looks_like_person_name(title)
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            # Occupation words are common surnames. Rejecting on the trailing
+            # word would throw away real people, so only the leading word is
+            # tested.
+            "Sarah Baker", "Tom Mason", "Grace Hopper", "Alan Turner",
+            "Ruth Archer", "Jeremy Keith", "Richard Rutter", "Chris How",
+        ],
+    )
+    def test_a_real_person_with_an_occupation_surname_survives(self, name):
+        assert looks_like_person_name(name)

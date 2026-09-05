@@ -369,3 +369,34 @@ class TestEmailInference:
 
         result = run_job(db, "email.infer", {"organization_id": str(org.id)})
         assert "skipped" in result
+
+
+class TestARoleMailboxBesideANameIsTheCompanys:
+    """The contact strategies have refused these for a while; this path had not.
+
+    A shared mailbox standing next to a person on a team page is the company's
+    address, not that person's, and storing it against them is the
+    company-mailbox-to-person-email promotion the product forbids. It is kept —
+    as the organization's.
+    """
+
+    def test_it_is_not_attached_to_the_person(self, db):
+        from app.core.email_validation import assess
+        from app.models.person import Email
+        from app.workers.handlers.buyers import _store_organization_email
+
+        organization = Organization(
+            canonical_name="Muster Digital", normalized_name="muster digital",
+            name_block_key="must-digi-2", primary_domain="muster.de",
+            status=OrgStatus.QUALIFIED,
+        )
+        db.add(organization)
+        db.flush()
+
+        _store_organization_email(db, organization, None, assess("info@muster.de", skip_dns=True))
+        db.commit()
+
+        stored = db.execute(select(Email).where(Email.address == "info@muster.de")).scalar_one()
+        assert stored.person_id is None, "a role mailbox must not belong to a person"
+        assert stored.is_role_account is True
+        assert stored.organization_id == organization.id
