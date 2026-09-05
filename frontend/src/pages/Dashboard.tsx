@@ -242,22 +242,34 @@ function CoveragePanel() {
 
   return (
     <>
+      {/* The headline is the usable count. A buyer reachable through their
+          employer's mailbox is a record we can sell, not a failure — the old
+          layout flagged that state as an alert above 50%, which made 88 usable
+          prospects read as the system being broken. */}
+      <div className="coverage-split">
+        <Stat
+          label="Useful human prospects"
+          value={String(report.useful_prospects)}
+          sub={`${report.useful_prospect_pct}% of ${report.total_buyers} buyers · person, role, company, domain, evidence, a way to reach them`}
+        />
+      </div>
+
       <div className="coverage-split">
         <Stat
           label="Direct person contact"
-          value={`${report.direct_person_contact_pct}%`}
-          sub="reachable as an individual"
+          value={String(report.direct_contact_prospects)}
+          sub={`${report.direct_person_contact_pct}% · reachable as an individual`}
         />
         <Stat
-          label="Company contact only"
-          value={`${report.company_contact_only_pct}%`}
-          sub="reachable at the organization"
-          alert={report.company_contact_only_pct > 50}
+          label="Company contact"
+          value={String(report.company_contact_prospects)}
+          sub={`${report.company_contact_only_pct}% · named buyer, company mailbox or phone`}
         />
         <Stat
           label="No contact"
-          value={`${report.no_contact_pct}%`}
-          sub="nothing found yet"
+          value={String(report.no_contact_prospects)}
+          sub={`${report.no_contact_pct}% · no route found`}
+          alert={report.no_contact_pct > 25}
         />
       </div>
 

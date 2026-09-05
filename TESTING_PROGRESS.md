@@ -150,3 +150,58 @@ a contact.
 
 **The scanner guard.** `test_the_scanner_actually_finds_something` exists
 because the two tests above it would both pass if the pattern stopped matching.
+
+## Live-data findings (2026-09-05/06)
+
+Every row here was found in **live data or independent review, not by a test** —
+which is the argument for both, stated as evidence.
+
+| # | Finding | Found by | Result |
+|---|---|---|---|
+| L-1 | Thoughtbot's description was Twitch's; Clearleft's was Adactio's | live query | ✅ fixed, D-050 |
+| L-2 | Email extraction welded adjacent text into fabricated addresses | live benchmark | ✅ fixed, D-051 |
+| L-3 | A client project's `knockknock@` became a Managing Director's email | live pilot | ✅ fixed, D-053 |
+| L-4 | The personal-site name match had **never fired** (case mismatch) | found while fixing L-3 | ✅ fixed |
+| L-5 | Adapter flushed instead of committed; one bad member would lose the run | Opus review | ✅ fixed, D-055 |
+| L-6 | Invariant reported real short/punctuated names as defects | Opus review | ✅ fixed, D-056 |
+| L-7 | `Founder` in a list whose docstring forbids attested surnames | Opus review | ✅ fixed, D-057 |
+| L-8 | 3 Airbnb buyers `company_only` with no company contact | live query | ✅ fixed, D-061 |
+| L-9 | `VAT ID No` and `Campina Ingredients` stored as buyers | live query | ✅ fixed, D-063 |
+| L-10 | **7 German page-furniture strings stored as buyers** | BVDW pilot | ⬜ open |
+| L-11 | **3 people attributed to the wrong employer ("CEO of Aligent")** | BVDW pilot | ⬜ open |
+
+L-10 and L-11 are why the BVDW pilot fails its kill criteria. Both are recorded
+with a measured scope and a narrow fix; neither is fixed yet, because the pilot
+had to be measured as it ran rather than repaired mid-flight.
+
+## Live invariants
+
+**27 checks, no violations.** Each new one was mutation-tested: reintroducing
+the defect makes it fire, and removing the guard fails a test.
+
+| Invariant | Fires on |
+|---|---|
+| `company_metadata_comes_from_a_company_page` | a description from someone else's site |
+| `provenance_does_not_overclaim_ownership` | provenance asserting an unverifiable claim |
+| `person_email_is_not_a_foreign_role_mailbox` | a stranger's mailbox attached to a person |
+| `a_person_is_not_a_job_title` | a job title stored as a person |
+| `contactability_recomputes_to_its_stored_value` | a derived label outliving its inputs |
+
+## Full suite, 2026-09-06
+
+**1,384 passed, 0 failed, 9 deselected (network-marked), 5m05s.**
+
+The D-054 deadlock is closed. The cause was a lock upgrade inside one
+transaction: `_truncate_all` read `pg_tables` (AccessShareLock) and then
+TRUNCATEd the same tables (AccessExclusiveLock), which deadlocks against any
+session holding the reverse pair. Eleven integration tests failed that way in
+the previous run while every file passed alone — and they read exactly like
+logic regressions. The catalogue is now read in its own transaction and cached,
+and a deadlocked TRUNCATE retries before failing.
+
+A second failure mode, same root: an earlier run printed every test as a pass,
+reached 100%, and still exited 1 with no summary line. The container was not
+OOM-killed; the pytest process was, during teardown. **The missing summary is
+the tell** — a real failure prints `N failed`, a killed run simply stops.
+Reading the exit code alone reports a passing suite as broken; reading the dots
+alone reports a killed suite as clean.

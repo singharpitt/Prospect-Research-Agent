@@ -31,7 +31,7 @@ from typing import Any, Iterable
 from app.core.org_enrichment import FieldValue
 
 #: The types that describe the company whose page this is.
-_COMPANY_TYPES = ("Organization", "LocalBusiness", "Corporation", "LocalBusiness")
+_COMPANY_TYPES = frozenset({"Organization", "LocalBusiness", "Corporation"})
 
 #: `LocalBusiness` subtypes state a real category. `Organization` and the
 #: generic `LocalBusiness` do not -- they say "a company", which is not an
@@ -65,6 +65,12 @@ _BUSINESS_TYPES = frozenset(
     }
 )
 
+#: Units that mean "people". Anything else on a `numberOfEmployees` value --
+#: customers, users, projects -- means the number counts something else.
+_EMPLOYEE_UNITS = frozenset(
+    {"c62", "employee", "employees", "people", "person", "persons", "staff", "fte"}
+)
+
 #: Hosts that are a company's social presence, not an industry or a person.
 _SOCIAL = (
     "twitter.com", "x.com", "linkedin.com", "facebook.com", "instagram.com",
@@ -72,10 +78,10 @@ _SOCIAL = (
     "xing.com", "threads.net", "bsky.app", "medium.com", "flickr.com",
 )
 
-_JSON_LD = re.compile(
-    r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>",
-    re.DOTALL | re.IGNORECASE,
-)
+#: Bounds on how far into one document to walk. A page is allowed to be odd;
+#: it is not allowed to cost unbounded CPU or memory.
+_MAX_JSON_DEPTH = 8
+_MAX_JSON_NODES = 2_000
 
 
 @dataclass
@@ -113,25 +119,54 @@ class CompanyFacts:
 
 
 def _blocks(html: str) -> Iterable[Any]:
-    """Every JSON-LD object on the page, including those inside `@graph`."""
-    for raw in _JSON_LD.findall(html or ""):
+    """Every JSON-LD object on the page, at any nesting depth.
+
+    Parsed with the HTML parser rather than a regex. The regex form was
+    quadratic -- each unterminated `<script` open restarted a whole-document
+    `.*?` scan, and 4,000 of them took 2.6s while 16,000 took 47s against a
+    5 MB response cap. That is a worker stall on one hostile or merely broken
+    page.
+    """
+    from selectolax.parser import HTMLParser
+
+    try:
+        tree = HTMLParser(html or "")
+    except Exception:  # noqa: BLE001 - hostile input must not abort a run
+        return
+
+    for script in tree.css('script[type="application/ld+json"]'):
+        raw = script.text()
+        if not raw or not raw.strip():
+            continue
         try:
             data = json.loads(raw.strip())
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             # Malformed JSON-LD is common and is not an error worth raising:
-            # the page is still readable by every other extractor.
+            # the page is still readable by every other extractor. RecursionError
+            # is included because a deeply nested payload raises it from
+            # `json.loads` and it is not a subclass of either other name.
             continue
-        items = data if isinstance(data, list) else [data]
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            graph = item.get("@graph")
-            if isinstance(graph, list):
-                for node in graph:
-                    if isinstance(node, dict):
-                        yield node
-            else:
-                yield item
+        yield from _walk(data, depth=0, seen=0)
+
+
+def _walk(value: Any, *, depth: int, seen: int) -> Iterable[dict]:
+    """Yield every dict in a JSON-LD document, depth- and count-bounded.
+
+    Nesting matters: `{"@type": "WebPage", "publisher": {"@type":
+    "Organization"}}` is one of the commonest real shapes, and a reader that
+    only looks at the top level and one `@graph` misses it entirely.
+    """
+    if depth > _MAX_JSON_DEPTH or seen > _MAX_JSON_NODES:
+        return
+    if isinstance(value, dict):
+        yield value
+        for nested in value.values():
+            if isinstance(nested, (dict, list)):
+                yield from _walk(nested, depth=depth + 1, seen=seen + 1)
+    elif isinstance(value, list):
+        for item in value[:_MAX_JSON_NODES]:
+            if isinstance(item, (dict, list)):
+                yield from _walk(item, depth=depth + 1, seen=seen + 1)
 
 
 def _types(node: dict) -> list[str]:
@@ -148,9 +183,14 @@ def _is_company(node: dict) -> bool:
     without the word "Organization" appearing anywhere in the type.
     """
     for candidate in _types(node):
-        if any(company in candidate for company in _COMPANY_TYPES):
+        name = candidate.rsplit("/", 1)[-1]
+        # Exact match on the final path segment. A substring test admitted
+        # `OrganizationRole` -- schema.org's *role* wrapper, not the company --
+        # whose `name` is a job title and whose `telephone` is role-scoped, and
+        # both were being written onto the organization.
+        if name in _COMPANY_TYPES:
             return True
-        if candidate.lower().rsplit("/", 1)[-1] in _BUSINESS_TYPES:
+        if name.lower() in _BUSINESS_TYPES:
             return True
     return False
 
@@ -196,14 +236,31 @@ def _employee_count(node: dict) -> int | None:
     raw = node.get("numberOfEmployees")
     if raw is None:
         return None
+
     if isinstance(raw, dict):
-        # QuantitativeValue: {"@type": "QuantitativeValue", "value": 300}
-        raw = raw.get("value", raw.get("minValue"))
+        # QuantitativeValue: {"@type": "QuantitativeValue", "value": 300}.
+        #
+        # A unit that is not people means this is not a headcount. Measured:
+        # {"value": 300000, "unitText": "customers"} was read as 300,000
+        # employees -- the exact failure D-038 rejected the text extractor for,
+        # reproduced through the structured field the docstring calls safe.
+        unit = str(raw.get("unitText") or raw.get("unitCode") or "").strip().lower()
+        if unit and unit not in _EMPLOYEE_UNITS:
+            return None
+        # Only the stated value. `minValue` is the bottom of a range, and
+        # taking it is the same invented precision the string branch refuses
+        # for "50-200".
+        raw = raw.get("value")
+
     if isinstance(raw, bool):
         return None
     if isinstance(raw, (int, float)):
         count = int(raw)
-    elif isinstance(raw, str) and raw.strip().isdigit():
+    elif isinstance(raw, str) and raw.strip().isascii() and raw.strip().isdigit():
+        # `str.isdigit()` alone is Unicode-aware and accepts "٣٠٠" and "３００",
+        # which `int()` then happily parses. Neither is a plausible headcount
+        # in a schema.org field, and accepting them widens "only when it is a
+        # number" past what was intended.
         count = int(raw.strip())
     else:
         # "50-200", "over 300", "several hundred" -- a range or prose is not a

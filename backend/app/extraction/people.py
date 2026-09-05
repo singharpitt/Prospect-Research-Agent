@@ -239,7 +239,12 @@ def _clean(text: str | None) -> str:
     operator and into the CSV exactly like that.
     """
     cleaned = re.sub(r"\s+", " ", (text or "")).strip()
-    return _FILE_EXTENSION.sub("", cleaned).strip()
+    cleaned = _FILE_EXTENSION.sub("", cleaned).strip()
+    # Leading separator punctuation belongs to the layout, not the value. A
+    # "<strong>Jane Smith</strong>: Chief Executive Officer" card puts the colon
+    # at the front of the title's own text run, and it shipped as
+    # ": Chief Executive Officer".
+    return cleaned.lstrip(":–—-|·•").strip()
 
 
 def _first_text_of(node: Node) -> str:
@@ -367,7 +372,17 @@ def _company_quoting_its_own_person(candidate: BuyerCandidate) -> bool:
     # Industries" becomes "Founder" -- which was harmless while every quoted
     # candidate was deleted, and stops being harmless the moment one is kept.
     raw_title = str(candidate.extras.get("raw_title") or candidate.title or "")
-    if "," in raw_title:
+
+    # An ownership title and nothing else. A customer testimonial is credited
+    # with their employer -- "Founder of Globex Industries", "Owner Northwind
+    # Traders" -- and the first version of this guard tested only for a comma,
+    # so every other separator walked straight through and produced exactly the
+    # wrong-employer prospect the quotation rule exists to prevent.
+    #
+    # Requiring the title to be *nothing but* an ownership phrase is the
+    # narrow, checkable version: "Owner", "Co-Founder", "Owner & Creative
+    # Director" pass; anything carrying a further proper noun does not.
+    if not _BARE_OWNERSHIP_TITLE.fullmatch(raw_title.strip()):
         return False
     tier = getattr(candidate.classification, "tier", None)
     if str(getattr(tier, "value", tier)) != "tier_1":
@@ -381,6 +396,20 @@ def _company_quoting_its_own_person(candidate: BuyerCandidate) -> bool:
 #: is speaking for that company.
 _OWNERSHIP_TITLE = re.compile(
     r"\b(owner|founder|co-?founder|proprietor|principal)\b", re.IGNORECASE
+)
+
+#: The whole title, not a word inside it. "Founder of Globex Industries" and
+#: "Owner Northwind Traders" both contain an ownership word and both name
+#: somebody else's company; only a title that is *entirely* an ownership phrase
+#: can be the company speaking about itself.
+_OWNERSHIP_WORD = r"(?:owner|founder|co-?founder|proprietor|principal)"
+_ROLE_WORD = (
+    r"(?:creative|managing|executive|design|art|technical|commercial|"
+    r"director|officer|partner|ceo|md)"
+)
+_BARE_OWNERSHIP_TITLE = re.compile(
+    rf"{_OWNERSHIP_WORD}(?:\s*(?:&|and|/|\+)\s*{_ROLE_WORD}(?:\s+{_ROLE_WORD})?)?",
+    re.IGNORECASE,
 )
 
 
@@ -637,7 +666,21 @@ _MAX_TITLE_WORDS_IN_PROSE = 6
 
 #: Where a captured title stops being a title. A full stop or the start of a
 #: new clause ends it; the rest is the sentence it was embedded in.
-_TRAILING_SENTENCE = re.compile(r"(?<=[a-z])\.\s+[A-Z]|\.\s*$|\s+See\s+(?:more|news)\b")
+#: Where a captured title stops being a title.
+#:
+#: A sentence boundary needs a word of at least four letters before the period.
+#: Abbreviations are shorter -- "Sr.", "Dr.", "Jr.", "Prof." -- and the previous
+#: rule split on all of them, turning "Sr. Director of Engineering" into "Sr",
+#: which then failed the buyer classifier and dropped the person entirely.
+_TRAILING_SENTENCE = re.compile(
+    # A sentence boundary: a word of four letters or more, then a full stop and
+    # a capital. The lookbehind consumes nothing, so the word itself stays in
+    # the title -- an earlier version matched the word too and trimmed
+    # "Chief Technology Officer. The office…" down to "Chief Technology".
+    r"(?<=[A-Za-z]{4})\.\s+[A-Z]"
+    r"|\.\s*$"                                      # a trailing full stop
+    r"|\s+See\s+(?:more|news)\b"                   # page furniture
+)
 
 _QUOTE_ANCESTORS = frozenset({"blockquote", "cite", "figure", "figcaption", "q"})
 
@@ -846,6 +889,15 @@ def _is_a_field_label(node: Node) -> bool:
     blacklist, so it holds for the German, Austrian and English imprints alike
     and for labels nobody has seen yet.
     """
+    # A name is not a label, whatever punctuation follows it. Without this the
+    # rule fired on the ordinary "<strong>Jane Smith</strong>: Chief Executive
+    # Officer" team card and silently dropped every person on it -- a recall
+    # regression across an entire common layout, in exchange for catching
+    # "VAT ID No", which fails `looks_like_person_name` and so is unaffected.
+    own_text = _clean(node.text(deep=False))
+    if looks_like_person_name(own_text):
+        return False
+
     following = node.next
     while following is not None:
         text = following.text() if following.tag == "-text" else following.text(deep=True)

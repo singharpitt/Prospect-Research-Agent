@@ -360,6 +360,11 @@ export interface CoverageReport {
   prospect_status: Record<string, number>;
   direct_person_contact_pct: number;
   company_contact_only_pct: number;
+  useful_prospects: number;
+  useful_prospect_pct: number;
+  direct_contact_prospects: number;
+  company_contact_prospects: number;
+  no_contact_prospects: number;
   no_contact_pct: number;
 }
 

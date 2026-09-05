@@ -203,3 +203,68 @@ class TestFailingSafely:
             _page({"@type": "WebPage", "name": "Home", "telephone": "+44 20 7946 0958"})
         )
         assert facts.telephone is None
+
+
+class TestReviewFindings:
+    """Defects found by independent review, each with the payload that found it."""
+
+    def test_a_declared_unit_that_is_not_people_is_not_a_headcount(self):
+        # The docstring claimed the structured field made this impossible.
+        # Reading only the structured field does not make the number a headcount.
+        facts = company_facts_from_page(
+            _page({**ORG, "numberOfEmployees": {
+                "@type": "QuantitativeValue", "value": 300000, "unitText": "customers"}})
+        )
+        assert facts.employee_count is None
+
+    def test_a_declared_employee_unit_is_accepted(self):
+        facts = company_facts_from_page(
+            _page({**ORG, "numberOfEmployees": {"value": 300, "unitText": "employees"}})
+        )
+        assert facts.employee_count.value == "300"
+
+    def test_min_value_is_not_a_count(self):
+        # The string branch refuses "50-200" as invented precision; the dict
+        # branch was doing exactly that via minValue.
+        facts = company_facts_from_page(
+            _page({**ORG, "numberOfEmployees": {"minValue": 50, "maxValue": 200}})
+        )
+        assert facts.employee_count is None
+
+    @pytest.mark.parametrize("digits", ["٣٠٠", "３００"])
+    def test_non_ascii_digits_are_not_a_count(self, digits):
+        # str.isdigit() is Unicode-aware and int() parses these happily.
+        facts = company_facts_from_page(_page({**ORG, "numberOfEmployees": digits}))
+        assert facts.employee_count is None
+
+    @pytest.mark.parametrize(
+        "kind",
+        ["OrganizationRole", "LocalBusinessReview", "FakeOrganizationScam"],
+    )
+    def test_a_type_that_merely_contains_a_company_word_is_not_a_company(self, kind):
+        # OrganizationRole is schema.org's *role* wrapper: its name is a job
+        # title and its telephone is role-scoped. A substring match let both
+        # be written onto the organization.
+        facts = company_facts_from_page(
+            _page({"@type": kind, "name": "Board Member", "telephone": "+1 555 0000"})
+        )
+        assert facts.populated() == []
+
+    def test_a_nested_publisher_organization_is_found(self):
+        # One of the commonest real shapes, and previously missed entirely.
+        facts = company_facts_from_page(
+            _page({"@type": "WebPage", "name": "Home", "publisher": {
+                "@type": "Organization", "name": "An Agency",
+                "telephone": "+44 20 7946 0958"}}),
+            source_url="https://agency.com/",
+        )
+        assert facts.telephone.value == "+44 20 7946 0958"
+
+    def test_thousands_of_unterminated_script_tags_are_cheap(self):
+        # The regex form was quadratic: 16,000 opens took 47 seconds against a
+        # 5 MB response cap, which is a worker stall on one hostile page.
+        import time
+
+        start = time.monotonic()
+        company_facts_from_page("<script type=\"application/ld+json\">" * 16_000)
+        assert time.monotonic() - start < 2.0

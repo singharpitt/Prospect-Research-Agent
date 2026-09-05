@@ -104,3 +104,90 @@ class TestPersonFirstOrderingIsUnchanged:
             contactability(_input(**{field: "x"}, organization_email="info@x.com"))
             == Contactability.PERSON_CONTACT
         )
+
+
+class TestUsefulProspectsAreCountedSeparately:
+    """The product's unit of output, reported beside the direct count.
+
+    A buyer reachable only through their employer's mailbox is a usable record.
+    The old presentation had no way to say that -- it flagged
+    `company_contact_only` above 50% as an alert condition, which made 88 usable
+    prospects read as the system being broken.
+    """
+
+    def test_a_company_contact_buyer_counts_as_useful(self, db):
+        from app.core.coverage import compute_coverage
+        from app.models.base import BuyerTier, Contactability, OrgStatus, ProspectStatus
+        from app.models.organization import Organization
+        from app.models.person import Person
+        from app.models.prospect import Prospect
+
+        org = Organization(
+            canonical_name="An Agency", normalized_name="an agency",
+            name_block_key="an agency", status=OrgStatus.QUALIFIED,
+            primary_domain="agency.com", contact_email="hello@agency.com",
+        )
+        db.add(org)
+        db.flush()
+        person = Person(
+            organization_id=org.id, full_name="A Buyer", normalized_name="a buyer",
+            title_raw="Managing Director", title_normalized="Managing Director",
+            buyer_tier=BuyerTier.TIER_1,
+        )
+        db.add(person)
+        db.flush()
+        db.add(
+            Prospect(
+                person_id=person.id, organization_id=org.id,
+                status=ProspectStatus.COMPANY_CONTACT_ONLY,
+                contactability=Contactability.COMPANY_ONLY,
+                confidence=0.5, organization_confidence=0.5, identity_confidence=0.5,
+                role_confidence=0.5, contact_confidence=0.3, buyer_relevance=0.8,
+                full_name="A Buyer", title="Managing Director", buyer_tier=BuyerTier.TIER_1,
+                company_name="An Agency", domain="agency.com", evidence_count=1,
+            )
+        )
+        db.flush()
+
+        report = compute_coverage(db).as_dict()
+        assert report["useful_prospects"] == 1
+        assert report["company_contact_prospects"] == 1
+        # And it is never silently merged into the direct count.
+        assert report["direct_contact_prospects"] == 0
+
+    def test_a_buyer_with_no_route_is_not_useful(self, db):
+        from app.core.coverage import compute_coverage
+        from app.models.base import BuyerTier, Contactability, OrgStatus, ProspectStatus
+        from app.models.organization import Organization
+        from app.models.person import Person
+        from app.models.prospect import Prospect
+
+        org = Organization(
+            canonical_name="Unreachable", normalized_name="unreachable",
+            name_block_key="unreachable", status=OrgStatus.QUALIFIED,
+            primary_domain="unreachable.com",
+        )
+        db.add(org)
+        db.flush()
+        person = Person(
+            organization_id=org.id, full_name="No Route", normalized_name="no route",
+            title_raw="Founder", title_normalized="Founder", buyer_tier=BuyerTier.TIER_1,
+        )
+        db.add(person)
+        db.flush()
+        db.add(
+            Prospect(
+                person_id=person.id, organization_id=org.id,
+                status=ProspectStatus.MISSING_CONTACT,
+                contactability=Contactability.NONE,
+                confidence=0.4, organization_confidence=0.5, identity_confidence=0.5,
+                role_confidence=0.5, contact_confidence=0.0, buyer_relevance=0.8,
+                full_name="No Route", title="Founder", buyer_tier=BuyerTier.TIER_1,
+                company_name="Unreachable", domain="unreachable.com", evidence_count=1,
+            )
+        )
+        db.flush()
+
+        report = compute_coverage(db).as_dict()
+        assert report["useful_prospects"] == 0
+        assert report["no_contact_prospects"] == 1

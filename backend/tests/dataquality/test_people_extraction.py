@@ -574,7 +574,7 @@ class TestFabricatedBuyersFromPageFurniture:
         assert "VAT ID No" not in [p.full_name for p in people]
 
     @pytest.mark.parametrize(
-        "label", ["VAT ID No", "Commercial register", "Registered office", "Company No"]
+        "label", ["Commercial register", "Registered office", "Company No"]
     )
     def test_the_rule_is_the_colon_not_the_words(self, label):
         # Structural, so it holds for labels nobody has seen yet.
@@ -583,6 +583,39 @@ class TestFabricatedBuyersFromPageFurniture:
 
         tree = HTMLParser(f"<p><strong>{label}</strong>: some value</p>")
         assert _is_a_field_label(tree.css_first("strong")) is True
+
+    def test_a_label_that_reads_as_a_name_is_left_to_the_other_guards(self):
+        # "VAT ID No" is shaped like a name, and the label rule deliberately
+        # defers on anything that is -- otherwise it would drop the ordinary
+        # "<strong>Jane Smith</strong>: CEO" team card, which it did.
+        # Suppression still happens, one layer further on.
+        from app.extraction.people import _is_a_field_label, extract_people_with_stats
+        from selectolax.parser import HTMLParser
+
+        tree = HTMLParser("<p><strong>VAT ID No</strong>: DE29 4955 956</p>")
+        assert _is_a_field_label(tree.css_first("strong")) is False
+
+        html = (
+            "<p><strong>Managing Directors</strong>: Christian Wiens<br/>"
+            "<strong>VAT ID No</strong>.: DE29 4955 956</p>"
+        )
+        people, _ = extract_people_with_stats(
+            html, source_url="https://x.de/imprint", organization_name="Getsafe"
+        )
+        assert "VAT ID No" not in [p.full_name for p in people]
+
+    def test_an_ordinary_colon_team_card_still_yields_its_person(self):
+        # The regression the name check exists to prevent.
+        from app.extraction.people import extract_people_with_stats
+
+        people, _ = extract_people_with_stats(
+            "<div><strong>Jane Smith</strong>: Chief Executive Officer</div>",
+            source_url="https://agency.com/team",
+            organization_name="Agency",
+        )
+        assert [(p.full_name, p.title) for p in people] == [
+            ("Jane Smith", "Chief Executive Officer")
+        ]
 
     def test_a_name_followed_by_a_colon_is_not_treated_as_a_label(self):
         # "Dave Richmond: Owner & Creative Director" -- the colon belongs to the
@@ -626,3 +659,76 @@ class TestFabricatedBuyersFromPageFurniture:
             organization_name="Agency",
         )
         assert [p.full_name for p in people] == ["Jane Smith"]
+
+
+class TestQuotedCustomersStayRejected:
+    """The own-owner exemption must not open a door for testimonials.
+
+    The first version tested only for a comma, so every other separator that
+    `_split_name_and_title` accepts walked straight through and produced the
+    wrong-employer prospect the quotation rule exists to prevent.
+    """
+
+    @staticmethod
+    def _quote(credit, org="Acme Design"):
+        from app.extraction.people import extract_people_with_stats
+
+        html = (
+            '<blockquote class="testimonial"><p>Working with them was a joy.</p>'
+            f"<cite>{credit}</cite></blockquote>"
+        )
+        people, _ = extract_people_with_stats(
+            html, source_url="https://acme.com/", organization_name=org
+        )
+        return [(p.full_name, p.title) for p in people]
+
+    @pytest.mark.parametrize(
+        "credit",
+        [
+            "Jane Client, Founder of Globex Industries",
+            "Jane Client - Founder of Globex Industries",
+            "Jane Client – Founder of Globex Industries",
+            "Jane Client | Owner Northwind Traders",
+            "Jane Client: Founder of Globex Industries",
+            "Robert Buyer - Co-Founder, Initech",
+        ],
+    )
+    def test_an_employer_in_the_credit_is_rejected_whatever_the_separator(self, credit):
+        assert self._quote(credit) == []
+
+    @pytest.mark.parametrize(
+        "title", ["Owner", "Founder", "Co-Founder", "Owner & Creative Director"],
+    )
+    def test_a_bare_ownership_title_is_still_exempt(self, title):
+        assert self._quote(f"Dave Richmond: {title}", "R Design")
+
+    def test_the_live_case_still_works(self):
+        assert self._quote(
+            "Dave Richmond: Owner &amp; Creative Director", "R Design"
+        ) == [("Dave Richmond", "Owner & Creative Director")]
+
+
+class TestAbbreviationsSurviveTheSentenceTrim:
+    """"Sr. Director of Engineering" is a title, not two sentences."""
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Sr. Director of Engineering",
+            "Dr. Med. Director",
+            "Jr. VP Sales",
+            "Founder u. Geschäftsführer",
+        ],
+    )
+    def test_an_abbreviation_is_not_a_sentence_boundary(self, title):
+        from app.extraction.people import _TRAILING_SENTENCE
+
+        assert _TRAILING_SENTENCE.split(title, 1)[0].strip() == title
+
+    def test_a_real_sentence_is_still_trimmed_without_losing_the_last_word(self):
+        from app.extraction.people import _TRAILING_SENTENCE
+
+        trimmed = _TRAILING_SENTENCE.split(
+            "Chief Technology Officer. The office is in New York", 1
+        )[0].strip()
+        assert trimmed == "Chief Technology Officer"

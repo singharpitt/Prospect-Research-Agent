@@ -102,3 +102,32 @@ recorded as a success, resetting the failure counter.
 Added `python -m app.cli validate` — 22 invariants over a live database, exiting
 non-zero on critical or high, each one covered by a test that breaks the rule on
 purpose.
+
+## M6 — SMB prospect objective (2026-09-05/06)
+
+The unit of output changed from *accepted prospect with a personal email* to
+**useful human prospect**: person, buyer role, organization, verified domain,
+evidence, and at least one working contact route at any level (D-059).
+
+| Feature | Files | Status | Tests | Verified |
+|---|---|---|---|---|
+| Company eligibility for org attributes | `core/documents.py` | ✅ | 12 | ⬜ |
+| Email extraction respects element boundaries | `extraction/emails.py` | ✅ | 17 | ⬜ |
+| Association-directory adapter (DBA) | `sources/web/association_directory.py` | ✅ | 23 | ⬜ |
+| Personal-site attribution requires a name match | `core/contact_strategies.py` | ✅ | 31 | ⬜ |
+| Contactability excludes postal address | `core/prospect.py` | ✅ | 12 | ⬜ |
+| Company quoting its own owner | `extraction/people.py` | ✅ | 14 | ⬜ |
+| Field labels and prose rejected as people | `extraction/people.py` | ✅ | 12 | ⬜ |
+| **JSON-LD company enrichment (0 requests)** | `core/company_jsonld.py` | ✅ | 35 | ⬜ |
+| Useful-prospect metric + dashboard | `core/coverage.py`, `pages/Dashboard.tsx` | ✅ | 2 | ⬜ |
+| Live invariants 22 → 27 | `ops/validate.py` | ✅ | mutation-tested | ⬜ |
+
+**Measured outcome.** Useful prospects 6 → 133 without acquiring anything: the
+records already existed and were being reported as failures. JSON-LD added
+`founded_year` 0→15, `headquarters_address` 23→40, `contact_email` 46→49,
+`phone` 42→46, at zero request cost.
+
+**Not built, deliberately.** Industry classification beyond schema.org business
+subtypes (no company in the corpus publishes one), headcount from page text
+(measured wrong — D-038), and `sameAs` as a person's professional URL (it is a
+company profile — D-064).

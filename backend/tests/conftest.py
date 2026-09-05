@@ -13,12 +13,14 @@ also verifies that migrations apply cleanly to an empty database.
 from __future__ import annotations
 
 import os
+import time
 import uuid
 from collections.abc import Iterator
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 TEST_DB_NAME = os.environ.get("TEST_POSTGRES_DB", "pra_test")
@@ -126,6 +128,13 @@ def db(db_engine: Engine) -> Iterator[Session]:
         session.close()
 
 
+#: The schema does not change between tests, so the catalogue is read once.
+_TABLE_CACHE: list[str] | None = None
+
+#: A deadlock is transient by definition; a genuine lock is not.
+_TRUNCATE_ATTEMPTS = 4
+
+
 def _truncate_all(engine: Engine) -> None:
     """Empty every table between tests.
 
@@ -133,23 +142,44 @@ def _truncate_all(engine: Engine) -> None:
     committed rows so that a *second* connection can see and claim them,
     which a transaction-wrapped test cannot provide.
     """
-    with engine.begin() as conn:
-        # Fail fast rather than hang. Without this a connection left open by a
-        # previous test blocks the TRUNCATE indefinitely, and the run stalls
-        # with no indication of which test is responsible.
-        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
-        tables = [
-            r[0]
-            for r in conn.execute(
-                text(
-                    "SELECT tablename FROM pg_tables "
-                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+    # The catalogue read happens in its own transaction, before the one that
+    # writes. Doing both together took an AccessShareLock and *then* asked for
+    # AccessExclusiveLock on the same tables -- a lock upgrade, which deadlocks
+    # against any session holding the reverse pair. That is what produced eleven
+    # DeadlockDetected failures in a full run while every file passed alone
+    # (D-054), and they read exactly like logic regressions.
+    global _TABLE_CACHE
+    if _TABLE_CACHE is None:
+        with engine.connect() as conn:
+            _TABLE_CACHE = [
+                r[0]
+                for r in conn.execute(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+                    )
                 )
-            )
-        ]
-        if tables:
-            joined = ", ".join(f'"{t}"' for t in tables)
-            conn.execute(text(f"TRUNCATE {joined} RESTART IDENTITY CASCADE"))
+            ]
+
+    if not _TABLE_CACHE:
+        return
+
+    joined = ", ".join(f'"{t}"' for t in _TABLE_CACHE)
+    for attempt in range(_TRUNCATE_ATTEMPTS):
+        try:
+            with engine.begin() as conn:
+                # Fail fast rather than hang: a stray holder should surface as
+                # an error naming itself, not as a stalled run.
+                conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+                conn.execute(text(f"TRUNCATE {joined} RESTART IDENTITY CASCADE"))
+            return
+        except (DBAPIError, OperationalError):
+            # A deadlock is resolved by one side losing and retrying, which is
+            # exactly what the loser should do. Re-raise on the last attempt so
+            # a real, persistent lock still fails loudly.
+            if attempt == _TRUNCATE_ATTEMPTS - 1:
+                raise
+            time.sleep(0.25 * (attempt + 1))
 
 
 @pytest.fixture

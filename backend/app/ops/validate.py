@@ -631,6 +631,34 @@ def _contactability_agrees_with_its_inputs(session: Session):
     return len(offenders), offenders
 
 
+@check("a_title_is_not_prose", "medium")
+def _title_is_not_prose(session: Session):
+    """A stored title must be short enough to be a title.
+
+    The extractor caps captured titles at six words, but a guard only holds for
+    rows written after it exists. Four rows predating it carried page furniture
+    -- "Verwaltung und IT Privatpraxis Dr. Hilton & Partner" -- and two of those
+    named a *different* employer inside the title, which is the wrong-employer
+    failure wearing a different shape (D-067).
+
+    Severity is medium rather than high: a long title is a quality problem, not
+    a false claim about who somebody is. Genuine long titles exist -- "Chief
+    Growth Officer & Mitglied der Geschäftsleitung" is real -- so the threshold
+    sits above the measured maximum for a real title rather than at it.
+    """
+    from app.extraction.people import _MAX_TITLE_WORDS_IN_PROSE
+
+    limit = _MAX_TITLE_WORDS_IN_PROSE + 1
+    offenders = [
+        f"{name}: {title}"
+        for name, title in session.execute(
+            select(Prospect.full_name, Prospect.title).where(Prospect.title.is_not(None))
+        ).all()
+        if len((title or "").split()) > limit
+    ]
+    return len(offenders), offenders
+
+
 def validate(session: Session) -> Report:
     """Run every invariant against this database."""
     report = Report()

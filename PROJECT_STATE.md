@@ -4,9 +4,9 @@
 > PROPOSED_FLOW.md, then `git log --oneline -20`, then continue from
 > "Next action".
 
-**Last updated:** 2026-08-29
-**Phase:** 2 — Slice 2 (buyers and contact data)
-**Verification state:** ⬜ M1 and M2 not yet through the independent review gate
+**Last updated:** 2026-09-06
+**Phase:** Acquisition experiments — five sources measured, all bounded
+**Verification state:** ⬜ whole-tree independent review not yet run
 
 ---
 
@@ -81,13 +81,46 @@ UI at http://localhost:5173 · API docs at http://localhost:8000/docs
 
 None.
 
+## Live state (2026-09-06, measured)
+
+| | |
+|---|---:|
+| organizations | 143 (119 qualified) |
+| buyers | 150 |
+| **useful human prospects** | **130** |
+| direct person contacts | 8 |
+| distinct URLs fetched | 430 |
+| live invariants | 28, no violations |
+| tests | **1,384 passing, 0 failing** |
+| commits | 47, pushed through `8a794ca` |
+
+**The product's unit of output is a useful human prospect**: a real person, a
+credible buyer role, a resolved organization, a verified domain, evidence, and
+at least one working contact route — person-level *or* company-level. Direct
+personal email is one contactability state, not the definition of success
+(D-059).
+
+## Acquisition sources measured
+
+| Source | Orgs | Requests | Buyers | Useful | Useful/req | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| imprint_pilot_de | 20 | 59 | 36 | 35 | **0.593** | best measured |
+| greenhouse | 13 | 41 | 30 | 17 | 0.415 | enterprise-only, wrong ICP |
+| operator_list | 10 | 57 | 20 | 18 | 0.316 | hand-built, not automated |
+| imprint_scale_de | 50 | 138 | 36 | 33 | 0.239 | **failed 3/3 kill criteria** |
+| dba_directory | 50 | 121 | 28 | 27 | 0.223 | keep limited |
+
 ## Known defects / limitations
 
 | Item | Impact | Plan |
 |---|---|---|
-| Headcount is inferred from open-role counts, not observed | The ICP's hard criterion is unverified; the proxy is weak both ways | Extract headcount from company site / registries (next) |
-| Seed board tokens are large, famous companies | 12 of 13 fail the ≤200 ceiling — correct, but the seed is unrepresentative | SMB-focused ATS token discovery |
-| Catch-all domains are not distinguished | Deliberate: no SMTP probing (spec §26, D-014 rationale) | Stays. Reported as `accept_all`, never as `deliverable` |
+| **Company size is 5 of 143 (3%)** | The ICP is size-scoped, so every score is computed against an unknown. The single biggest data gap | JSON-LD gives 3; companies do not publish headcount in markup. Needs a registry |
+| **German extraction has no vocabulary guards** | 7 of 46 BVDW buyers were German page furniture that passes the name validator, because every German noun is capitalised | Contextual rules, not word lists (as D-063) |
+| **`names_a_different_employer` misses prepositional employers** | "CEO of Aligent" and "… At Viant" were attributed to the wrong company; only comma-separated employers are caught | Narrow fix, then re-run the BVDW cohort at zero request cost |
+| Industry is 3 of 143 | No company in the corpus uses a schema.org business subtype | Left unknown rather than guessed (D-064) |
+| ICP is 45/100 ATS-dependent | Ranks every prospect-producing company 23–38 and every barren one 70+ | Separate experiment, deliberately not bundled (D-049) |
+| Catch-all domains are not distinguished | Deliberate: no SMTP probing | Stays. Reported as `accept_all`, never `deliverable` |
+| Test suite shares a long-lived database | Interrupted runs leave locks that deadlock the next | D-054 |
 
 ## Technical debt
 
@@ -100,8 +133,10 @@ None.
 
 ## Next action
 
-1. Live-run buyer discovery and fix what the real web exposes
-2. Headcount extraction (the ICP gating criterion)
-3. Companies House officers adapter — free Tier-1 buyers for UK
-4. Backup + verified restore
-5. Security and performance review, then the Opus gate
+1. **Fix the two attribution defects** the BVDW pilot exposed — prepositional
+   employers, and German page furniture. Both are narrow and both are measured.
+2. **Re-run the BVDW cohort** at zero new requests and compare directly.
+3. Company size: the biggest gap, and the one that changes what gets crawled.
+4. ICP recalibration, as its own experiment.
+5. Evidence archive restore test.
+6. Whole-tree independent review, then the V1 gate.

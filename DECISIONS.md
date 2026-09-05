@@ -1203,6 +1203,14 @@ and I recorded that as the cause. It was a correlation: stopping the worker also
 took time, during which the stale connections cleared. `pg_stat_activity` showed
 what was actually holding the locks.
 
+**A second failure mode, same root.** A later full run printed every test as a
+pass, reached 100%, and still exited 1 with no summary line. The container was
+not OOM-killed (`State.OOMKilled` false) -- the pytest *process* was, during
+teardown after the last test. The tell is the missing summary: a genuine failure
+prints `N failed`, whereas a killed run simply stops. Reading the exit code
+alone would have reported a passing suite as broken, and reading the dots alone
+would have reported a killed suite as clean. Both are needed.
+
 ## D-055 — A flushed document does not survive the caller's rollback
 
 **Decision.** The association-directory adapter commits the directory document
@@ -1474,3 +1482,146 @@ Address quality is visibly better than the existing free-text path: all 17
 JSON-LD addresses are well-formed, while several of the 23 pre-existing ones
 absorbed neighbouring text ("Waldhofer Str. 10269123 Heidelberg: +49 6221…").
 Those are older and unrelated, and are left alone.
+
+## D-065 — A trade association's membership is not an ICP
+
+**Decision.** The BVDW pilot fails all three kill criteria and BVDW will not be
+scaled. The thresholds are unchanged from `SMB_PROSPECT_STRATEGY.md`.
+
+**Why.** Measured: 50 organizations, 42 qualified, 46 buyers, **10 of them
+false**. After removing the false ones, 33 useful prospects from 138 requests =
+**0.239 per request**, against 0.627 for the original 20-company German imprint
+pilot on the same country, the same statute and the same pipeline.
+
+The statute did not stop working. **The company selection got worse.** The
+original 20 were hand-picked SMB agencies and product companies; a trade body's
+full membership mixes those with adtech platforms, media groups and large
+corporates — Verve, Impact, Valtech, Mediaplus — which publish executive teams
+without imprints naming reachable individuals. Buyers per qualified organization
+fell from 2.11 to 0.86, and every wrong-employer attribution came from that
+larger-company tail.
+
+**On the 0.30 threshold.** Counting every buyer produced, useful/request is
+0.304 — clearing the kill line by one buyer. Counting only buyers that survive
+attribution review, it is 0.239. The second number is the real one: a false
+record is not a prospect needing improvement, it is not a prospect, and the
+0.004 margin sits entirely inside the error the false attributions create.
+
+## D-066 — English extraction guards do not transfer to German
+
+**Decision.** Recorded, not yet fixed. Seven of the ten false attributions are
+German page furniture stored as people, and every one passes
+`looks_like_person_name`.
+
+**Why.** In German every noun is capitalised, so "Sitz der Gesellschaft"
+(registered office), "Externe Links" (external links) and
+"Omnichannel Zielgruppenansprache" (a marketing slogan) are structurally
+identical to "Andreas Lang". The existing guards are English vocabularies —
+`_NEVER_A_SURNAME` holds English role nouns, `_ROLE_LEADING_WORDS` English title
+words — and none contains *Geschäftsführer*, *Sitz* or *Externe*.
+
+The fix must be contextual rather than a German word list, for the same reason
+"VAT ID No" was fixed structurally (D-063): a list only ever catches the
+examples already seen, and this corpus has just demonstrated that a new language
+produces a new set.
+
+**Consequence for strategy.** No German-language source should be scaled until
+this is closed. The BVDW cohort is already acquired and on disk, so re-measuring
+after the fix costs zero new requests.
+
+## D-067 — An employer named with a preposition is still an employer
+
+**Decision.** Recorded, not yet fixed. `names_a_different_employer` inspects
+only a comma-separated trailing segment, so "Chief Operating Officer, Globex" is
+caught while **"CEO of Aligent"** and **"Director of Global Partnerships At
+Viant"** are not.
+
+**Why.** Three people were stored at the wrong company, and two of the three
+carried their real employer *in their own title*. This is the more dangerous of
+the two false-attribution classes: a fabricated name like "Externe Links" is
+obviously wrong to anyone reading the export, whereas "Alex Johnson, CEO,
+Framen" looks entirely correct and is not.
+
+## D-068 — The own-owner exemption needed a whole-title test, not a comma
+
+**Decision.** A quoted credit is exempt from testimonial suppression only when
+the title is *entirely* an ownership phrase. Found by independent review.
+
+**Why.** The first version rejected only titles containing a comma, and
+`_split_name_and_title` accepts six separators. Verified: "Jane Client - Founder
+of Globex Industries", "Robert Buyer | Owner Northwind Traders" and even the
+comma form were all kept as prospects at the quoting company — the exact
+wrong-employer record the quotation rule exists to prevent, **newly introduced
+by my own fix** (D-062).
+
+The docstring's safety argument was also false. It claimed the caller's employer
+check covered this; `names_a_different_employer("Founder of Globex Industries",
+"Acme Design")` returns `None`, because it matches comma and "at" forms, not
+"of X". The comma test was redundant with the caller rather than compensating
+for it, so the exemption had no independent guard at all.
+
+## D-069 — A label rule that cannot tell a label from a name is a recall bug
+
+**Decision.** `_is_a_field_label` defers on anything that reads as a person's
+name. Found by independent review.
+
+**Why.** The rule was purely structural — "is the next text a colon" — which is
+exactly the shape of the ordinary `<strong>Jane Smith</strong>: Chief Executive
+Officer` team card. Verified: zero people extracted from that layout, at all
+three name-search paths, so there was no fallback. It was a silent recall
+regression across a common layout, introduced to catch one string.
+
+"VAT ID No" reads as a name and so is now exempt from *this* rule — and is still
+rejected, one layer on, by the prose-title cap. Two narrow guards cooperating
+beats one broad guard that cannot distinguish the cases.
+
+Measured effect on the corpus: organizations yielding people **32 → 40**,
+distinct people **117 → 163**. Those were being dropped.
+
+## D-070 — Reading a structured field does not make the number a headcount
+
+**Decision.** `numberOfEmployees` is rejected when a declared unit is not
+people, when only `minValue` is present, and when the digits are non-ASCII.
+Found by independent review.
+
+**Why.** The module docstring promised the structured field made D-038
+impossible. It does not. Verified: `{"value": 300000, "unitText": "customers"}`
+was read as 300,000 employees — the customer-count failure the text extractor
+was rejected for, reproduced through the field called safe. `minValue` was
+taking the bottom of a range while the sibling comment forbids exactly that for
+the string form. And `str.isdigit()` is Unicode-aware, so "٣٠٠" parsed to 300.
+
+## D-071 — Parse HTML with the HTML parser
+
+**Decision.** JSON-LD blocks are found with `selectolax`, not a regex, and the
+walk is depth- and count-bounded. Found by independent review.
+
+**Why.** `<script[^>]*type=…>(.*?)</script>` with `DOTALL` is quadratic: every
+unterminated `<script` open restarts a whole-document scan. Measured 2.6s at
+4,000 opens and **47s at 16,000** — against a 5 MB response cap, roughly an hour
+of CPU on one page, synchronously on the scoring worker. After the change,
+16,000 opens takes **0.00s**.
+
+Switching also fixed a coverage gap for free: the recursive walk finds
+`{"@type": "WebPage", "publisher": {"@type": "Organization"}}`, one of the
+commonest real shapes, which the top-level-plus-`@graph` reader missed entirely.
+
+## D-072 — Three smaller review findings
+
+**An early `break` cost contact fields.** Enrichment stopped scanning documents
+after the first that yielded *anything*, so a homepage supplying a description
+ended the scan before the contact page's phone and email were read. Since
+contactability now rests solely on those two fields, that break was the
+difference between `COMPANY_ONLY` and `NONE`.
+
+**A substring type test admitted role wrappers.** `OrganizationRole` is
+schema.org's *role* object: its `name` is a job title and its `telephone` is
+role-scoped, and both were being written onto the organization. Now an exact
+match on the final path segment.
+
+**An abbreviation is not a sentence.** `(?<=[a-z])\.\s+[A-Z]` fired on "Sr.",
+"Dr.", "Jr." and "Prof.", trimming "Sr. Director of Engineering" to "Sr", which
+then failed the buyer classifier and dropped the person entirely — concentrated
+in exactly the German and Austrian imprints this work targets. The boundary now
+needs a four-letter word before the period, in a lookbehind so the word itself
+survives.

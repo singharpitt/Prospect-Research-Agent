@@ -76,6 +76,10 @@ class CoverageReport:
     fields: dict[str, FieldCoverage] = dataclass_field(default_factory=dict)
     contactability: dict[str, int] = dataclass_field(default_factory=dict)
     prospect_status: dict[str, int] = dataclass_field(default_factory=dict)
+    #: Buyers with a real person, a buyer role, a resolved organization, a
+    #: verified domain, evidence, **and at least one working contact route** --
+    #: person-level or company-level. The product's unit of output.
+    useful_prospects: int = 0
 
     def track(
         self, name: str, present: bool, *,
@@ -99,11 +103,24 @@ class CoverageReport:
             for name in FIELD_ORDER
             if name in self.fields
         ]
+        direct = self.contactability.get("person_email", 0) + self.contactability.get(
+            "person_contact", 0
+        )
+        company = self.contactability.get("company_only", 0)
         return {
             "total_buyers": total,
             "fields": ordered,
             "contactability": self.contactability,
             "prospect_status": self.prospect_status,
+            # The headline the old presentation could not express: a buyer
+            # reachable only through their employer's mailbox is a usable
+            # record, not a failure. Reported beside the direct count, never
+            # merged into it.
+            "useful_prospects": self.useful_prospects,
+            "useful_prospect_pct": _pct(self.useful_prospects, total),
+            "direct_contact_prospects": direct,
+            "company_contact_prospects": company,
+            "no_contact_prospects": self.contactability.get("none", 0),
             # The three headline splits the directive asks never to be collapsed.
             "direct_person_contact_pct": _pct(
                 self.contactability.get("person_email", 0)
@@ -224,6 +241,25 @@ def compute_coverage(session: Session) -> CoverageReport:
         report.contactability[state] = report.contactability.get(state, 0) + 1
         status = str(prospect.status) if prospect else str(ProspectStatus.PENDING)
         report.prospect_status[status] = report.prospect_status.get(status, 0) + 1
+
+        # A usable record: the identity core, plus some way to reach them. The
+        # route may be the company's -- that is the point, and it is why this is
+        # counted separately from `accepted` rather than folded into it.
+        reachable = state != str(Contactability.NONE)
+        identified = bool(
+            person.full_name
+            and person.title_normalized
+            and organization is not None
+            and organization.primary_domain
+        )
+        # The label on this number promises evidence and a surviving record, so
+        # the count has to check both. Without them a rejected, zero-evidence
+        # row with a company mailbox incremented the headline the dashboard
+        # calls "the product's unit of output".
+        evidenced = bool(prospect and prospect.evidence_count)
+        not_rejected = not prospect or str(prospect.status) != str(ProspectStatus.REJECTED)
+        if reachable and identified and evidenced and not_rejected:
+            report.useful_prospects += 1
 
     return report
 

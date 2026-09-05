@@ -260,9 +260,12 @@ def _recover_from_structured_data(session: Session, organization: Organization) 
         # page is the company's, and writing it into a professional_url field
         # would claim an ownership that does not exist.
 
-        if recovered:
-            break
-
+    # Every company-owned page is read, not just the first one that yields
+    # anything. Breaking on the first hit meant a homepage supplying only a
+    # description ended the scan before the contact page's phone and email were
+    # seen -- and since contactability now rests solely on those two fields,
+    # that break was the difference between COMPANY_ONLY and NONE. The per-field
+    # guards above already make this idempotent.
     return recovered
 
 
