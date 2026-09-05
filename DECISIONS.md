@@ -1257,3 +1257,43 @@ invariant now enforces this list against the live `people` table, so a real
 person named Editor or Founder would not merely be dropped at extraction — they
 would become a hard validation failure that could only be cleared by editing
 this list. A guard that cannot be satisfied by correct data is a defect.
+
+## D-058 — The address-publishers and the buyers are disjoint populations
+
+**Decision.** Recorded as the finding that ends the contact-acquisition search.
+A known buyer whose employer publishes only a shared mailbox cannot be resolved
+to a direct contact by any legitimate zero-cost public-web route measured here.
+
+**Why.** Seven person-shaped addresses exist in the corpus with no person
+attached, and **not one matches a discovered buyer**. Chefkoch publishes its
+press officer's address while all five of its Managing Directors publish
+nothing. Icon Creative publishes `stacey@` while its Creative Director and Head
+of Marketing publish nothing.
+
+That is not an extraction gap. A shared inbox exists *so that* individuals are
+not contacted directly — the company is stating a policy, not withholding a fact
+we can recover. Every route that circumvents it either returns nothing or
+fabricates: both of the project's false positives (D-053) came from the single
+route that ever produced a contact.
+
+Supporting measurements, all live:
+
+- 16 buyers have their employer's own page about them; six read directly, **0
+  person emails and 0 person phones** on any of them
+- 14 per-person pages exist corpus-wide; **1** links a name-bearing personal
+  domain (`chris-how` → `chrishow.co.uk`)
+- **2** genuinely person-shaped observed addresses exist in total; **0** domains
+  hold the two needed to learn a pattern, so email inference has no input
+- **0** person phones from any route, across 109 buyers
+- author, byline, speaker, association and public-document routes: **0 each**
+
+The one repeatable route — employer page → the person's own website — is a
+property of the person, not a method. Clearleft is the sole company in 93 whose
+team pages link its people's own sites, and it produced four of six accepted
+prospects.
+
+**Consequence.** Continuing to hunt direct contacts is not the work. The
+decision that matters is a product one: whether a named, evidenced
+decision-maker reachable through their employer's published mailbox is worth
+shipping. If it is not, a ₹0 public-web budget cannot produce this product, and
+that should be said plainly rather than absorbed as another failed source.
