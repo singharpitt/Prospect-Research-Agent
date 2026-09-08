@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.acquisition.http import FetchError, fetch
@@ -421,6 +421,24 @@ def _store_contact_details(
         organization.phone = best.e164[:64]
         organization.phone_country = best.country_code
 
+        # A person's number may have been stored before the switchboard was
+        # known -- structured person data is read during buyer discovery, and
+        # the organization's number is chosen here, afterwards. Clearing it now
+        # is what makes the ordering irrelevant (D-095).
+        cleared = session.execute(
+            update(Person)
+            .where(
+                Person.organization_id == organization.id,
+                Person.phone == organization.phone,
+            )
+            .values(phone=None)
+        ).rowcount
+        if cleared:
+            log.info(
+                "buyer.switchboard_cleared_from_people",
+                organization=organization.canonical_name, people=cleared,
+            )
+
         ev.record(
             session,
             subject_type="organization",
@@ -810,8 +828,18 @@ def _persist(
             hint_regions=[organization.country_code] if organization.country_code else [],
             locator="structured person telephone",
         )
-        if parsed:
+        if parsed and parsed.e164[:64] != (organization.phone or ""):
             person.phone = parsed.e164[:64]
+        elif parsed:
+            # The company switchboard, printed inside a person's structured
+            # block. Storing it would ship "call reception and ask for Anna"
+            # as a direct line -- the exact overclaim the contact model exists
+            # to prevent. It is already on the organization; leaving the
+            # person's phone empty keeps ownership honest (D-095).
+            log.info(
+                "buyer.switchboard_not_a_person_phone",
+                person=person.full_name, phone=parsed.e164,
+            )
 
     _store_person_email(session, organization, source, person, candidate)
 

@@ -230,3 +230,210 @@ class TestBoundedCohortSelection:
         rank = AssociationDirectoryAdapter._selection_rank
         assert rank("agency.co.uk") == rank("agency.co.uk")
         assert rank("agency.co.uk") != rank("other.co.uk")
+
+
+class TestIncrementalIntake:
+    """Continuous intake, not a manually rerun pilot (D-092).
+
+    The audit measured `source.discover` running 3 times in 7.25 days while
+    `dba_directory` held 557 unprocessed records behind `limit: 50`. These
+    tests cover the cursor that turns the limit into a per-run ramp budget.
+    """
+
+    @staticmethod
+    def _adapter(config):
+        from types import SimpleNamespace
+
+        from app.sources.web.association_directory import AssociationDirectoryAdapter
+
+        source = SimpleNamespace(config=dict(config), id=None, key="dba_directory")
+        adapter = AssociationDirectoryAdapter.__new__(AssociationDirectoryAdapter)
+        adapter.source = source
+        adapter.config = dict(config)
+        return adapter
+
+    def test_cursor_defaults_to_the_start(self):
+        assert self._adapter({}).cursor == 0
+
+    def test_cursor_is_read_from_config(self):
+        assert self._adapter({"cursor": 250}).cursor == 250
+
+    def test_a_corrupt_cursor_does_not_crash_intake(self):
+        assert self._adapter({"cursor": "nonsense"}).cursor == 0
+        assert self._adapter({"cursor": -5}).cursor == 0
+
+    def test_advancing_persists_to_the_source_row(self):
+        adapter = self._adapter({"limit": 50})
+        adapter.advance_cursor(50, total=607)
+
+        assert adapter.source.config["cursor"] == 50
+        assert adapter.source.config["backlog_total"] == 607
+        # Existing configuration must survive the write.
+        assert adapter.source.config["limit"] == 50
+
+    def test_advancing_replaces_the_dict_so_jsonb_notices(self):
+        """SQLAlchemy does not track in-place mutation of a JSONB value.
+
+        Updating the dict in place would look like a no-op to the unit of work
+        and the cursor would silently never move -- intake would restart from
+        zero on every run while appearing to advance.
+        """
+        adapter = self._adapter({"limit": 50})
+        before = adapter.source.config
+        adapter.advance_cursor(100)
+        assert adapter.source.config is not before
+
+    def test_the_ramp_is_a_window_not_a_prefix(self):
+        """A raised limit must reach the backlog, not re-walk the first N."""
+        adapter = self._adapter({"limit": 50, "cursor": 50})
+        assert adapter.cursor == 50
+        assert adapter.limit == 50
+
+
+class TestCursorSurvivesMembershipChange:
+    """A positional cursor silently skips members when the directory changes.
+
+    The order is sha256(domain) — stable per domain, but the cursor is an INDEX
+    into the filtered list. Remove one member whose hash sorts early and every
+    later member shifts down one position: a cursor of N now points one past
+    where it did, and exactly one member is never ingested (L-36).
+    """
+
+    @staticmethod
+    def _ranked(domains):
+        from app.sources.web.association_directory import AssociationDirectoryAdapter
+
+        return sorted(domains, key=AssociationDirectoryAdapter._selection_rank)
+
+    def test_removing_an_early_member_skips_a_later_one(self):
+        """The concrete failure, before any fix."""
+        domains = [f"agency{i}.co.uk" for i in range(12)]
+        first_run = self._ranked(domains)
+        processed = first_run[:5]
+
+        # The directory drops a member that sorted inside the processed prefix.
+        remaining = [d for d in domains if d != processed[1]]
+        second_run = self._ranked(remaining)
+
+        # A positional resume at 5 skips the member now sitting at index 4.
+        positional = second_run[5:]
+        skipped = [d for d in second_run[:5] if d not in processed]
+
+        assert skipped, "this fixture must actually produce a skip"
+        assert skipped[0] not in positional, (
+            "a positional cursor never yields the shifted member"
+        )
+
+    def test_a_content_cursor_resumes_after_the_last_processed_domain(self):
+        from app.sources.web.association_directory import AssociationDirectoryAdapter
+
+        rank = AssociationDirectoryAdapter._selection_rank
+        domains = [f"agency{i}.co.uk" for i in range(12)]
+        first_run = self._ranked(domains)
+        last_processed = first_run[4]
+
+        remaining = [d for d in domains if d != first_run[1]]
+        second_run = self._ranked(remaining)
+
+        resumed = [d for d in second_run if rank(d) > rank(last_processed)]
+        skipped = [
+            d for d in second_run
+            if d not in first_run[:5] and d not in resumed
+        ]
+
+        assert skipped == [], "a content cursor must not skip a shifted member"
+
+
+class TestResumeThroughTheRealAdapter:
+    """End-to-end: drive discover() twice across a membership change (D-096).
+
+    The ranking tests above cover the ordering helper. This drives the adapter
+    itself, because the defect lives in how discover() resumes, not in how it
+    sorts.
+    """
+
+    @staticmethod
+    def _adapter(session, domains, config):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from app.acquisition.http import FetchResult
+        from app.sources.web.association_directory import AssociationDirectoryAdapter
+
+        html = _page(*[
+            _member(name=d.split(".")[0], website=f"https://{d}", email=f"hello@{d}")
+            for d in domains
+        ])
+        source = SimpleNamespace(
+            config=dict(config), id=None, key="dba_directory", adapter="association_directory",
+        )
+        adapter = AssociationDirectoryAdapter.__new__(AssociationDirectoryAdapter)
+        adapter.session = session
+        adapter.source = source
+        adapter.config = dict(config)
+        from app.sources.base import DiscoveryResult
+
+        adapter.result = DiscoveryResult()
+
+        result = FetchResult(
+            url="https://www.dba.org.uk/dba-directory/",
+            final_url="https://www.dba.org.uk/dba-directory/",
+            status_code=200, content=html.encode(), headers={},
+            content_type="text/html", elapsed_ms=1.0, hostname="www.dba.org.uk",
+        )
+        return adapter, patch(
+            "app.sources.web.association_directory.fetch", return_value=result
+        )
+
+    def test_no_member_is_skipped_when_the_directory_changes(self, db):
+        domains = [f"agency{i}.co.uk" for i in range(12)]
+        config = {
+            "directory_url": "https://www.dba.org.uk/dba-directory/",
+            "association_name": "DBA", "country_code": "GB", "limit": 5,
+        }
+
+        adapter, patcher = self._adapter(db, domains, config)
+        with patcher:
+            first = [c.external_id for c in adapter.discover()]
+        db.commit()
+        assert len(first) == 5
+
+        carried = dict(adapter.source.config)
+        assert carried.get("cursor_mark"), "a content mark must be persisted"
+
+        # The directory drops one already-processed member and gains none.
+        remaining = [d for d in domains if d != first[1]]
+
+        # Drain to exhaustion: the question is whether any member is skipped
+        # forever, not whether one bounded run reaches everybody.
+        seen = set(first)
+        for _ in range(6):
+            adapter2, patcher2 = self._adapter(db, remaining, {**config, **carried})
+            with patcher2:
+                batch = [c.external_id for c in adapter2.discover()]
+            db.commit()
+            carried = dict(adapter2.source.config)
+            if not batch:
+                break
+            seen.update(batch)
+
+        missing = [d for d in remaining if d not in seen]
+        assert missing == [], f"membership change skipped {missing}"
+
+    def test_an_exhausted_directory_yields_nothing(self, db):
+        domains = [f"agency{i}.co.uk" for i in range(4)]
+        config = {
+            "directory_url": "https://www.dba.org.uk/dba-directory/",
+            "association_name": "DBA", "country_code": "GB",
+        }
+
+        adapter, patcher = self._adapter(db, domains, config)
+        with patcher:
+            first = [c.external_id for c in adapter.discover()]
+        db.commit()
+        assert len(first) == 4
+
+        adapter2, patcher2 = self._adapter(db, domains, dict(adapter.source.config))
+        with patcher2:
+            second = list(adapter2.discover())
+        assert second == [], "an exhausted directory must not re-yield members"

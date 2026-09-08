@@ -428,3 +428,167 @@ class TestTransientFailuresAreCounted:
         db.rollback()  # the surrounding job fails; politeness must survive
         assert result.ok
         assert self._health(second_db).consecutive_failures == 0
+
+
+class TestRecentFetchReuse:
+    """The fix for the 42.8x request amplification (D-091).
+
+    Measured cause: successive stages, and repeat runs of the same job minutes
+    apart, re-fetched pages that were already on disk. These tests assert that
+    a stored copy is reused -- and, just as importantly, that it is *not*
+    reused where reuse would be wrong.
+    """
+
+    @respx.mock
+    def test_second_fetch_of_same_url_makes_no_request(self, db, public_dns):
+        from app.core.evidence_store import store_fetch_result
+
+        route_mock = route("example.com", "/team").mock(
+            return_value=httpx.Response(200, html="<html>team</html>")
+        )
+
+        first = fetch(db, "https://example.com/team", check_robots=False)
+        store_fetch_result(db, first)
+        db.commit()
+
+        before = db.execute(
+            select(HostHealth.total_requests).where(HostHealth.hostname == "example.com")
+        ).scalar_one()
+
+        second = fetch(db, "https://example.com/team", check_robots=False)
+
+        after = db.execute(
+            select(HostHealth.total_requests).where(HostHealth.hostname == "example.com")
+        ).scalar_one()
+
+        assert second.content == first.content
+        assert after == before, "a cached fetch must not consume a politeness slot"
+        assert route_mock.call_count == 1, "the second fetch went to the network"
+
+    @respx.mock
+    def test_cache_hit_is_counted(self, db, public_dns):
+        """Amplification must stay measurable, not merely be fixed once."""
+        from app.core.evidence_store import store_fetch_result
+
+        route("example.com", "/about").mock(
+            return_value=httpx.Response(200, html="<html>about</html>")
+        )
+
+        stored = fetch(db, "https://example.com/about", check_robots=False)
+        store_fetch_result(db, stored)
+        db.commit()
+
+        fetch(db, "https://example.com/about", check_robots=False)
+        db.flush()
+
+        hits = db.execute(
+            select(HostHealth.total_cache_hits).where(HostHealth.hostname == "example.com")
+        ).scalar_one()
+        assert hits == 1
+
+    @respx.mock
+    def test_max_age_none_forces_the_network(self, db, public_dns):
+        """Domain verification asks whether the host answers *now*."""
+        from app.core.evidence_store import store_fetch_result
+
+        route_mock = route("example.com", "/").mock(
+            return_value=httpx.Response(200, html="<html>home</html>")
+        )
+
+        first = fetch(db, "https://example.com/", check_robots=False)
+        store_fetch_result(db, first)
+        db.commit()
+
+        fetch(db, "https://example.com/", check_robots=False, max_age=None)
+
+        assert route_mock.call_count == 2, "max_age=None must bypass the cache"
+
+    @respx.mock
+    def test_stale_document_is_refetched(self, db, public_dns):
+        """Reuse is bounded by age, so freshness is preserved."""
+        from datetime import datetime, timedelta, timezone
+
+        from app.core.evidence_store import store_fetch_result
+        from app.models.evidence import RawDocument
+
+        route_mock = route("example.com", "/news").mock(
+            return_value=httpx.Response(200, html="<html>news</html>")
+        )
+
+        first = fetch(db, "https://example.com/news", check_robots=False)
+        document = store_fetch_result(db, first)
+        document.fetched_at = datetime.now(timezone.utc) - timedelta(days=3)
+        db.commit()
+
+        fetch(db, "https://example.com/news", check_robots=False)
+
+        assert route_mock.call_count == 2, "a stale copy must not be served"
+
+    @respx.mock
+    def test_error_responses_are_never_served_from_cache(self, db, public_dns):
+        """Replaying a 404 would make a transient failure permanent."""
+        from app.core.evidence_store import store_fetch_result
+
+        route("example.com", "/gone").mock(return_value=httpx.Response(404, html="nope"))
+
+        missing = fetch(db, "https://example.com/gone", check_robots=False)
+        store_fetch_result(db, missing)
+        db.commit()
+
+        # Re-mocking the same route keeps respx's existing call counter, so the
+        # status is the assertion that matters: a replayed 404 could not become
+        # a 200.
+        route("example.com", "/gone").mock(
+            return_value=httpx.Response(200, html="<html>back</html>")
+        )
+        again = fetch(db, "https://example.com/gone", check_robots=False)
+
+        assert again.status_code == 200, "a stored 404 was replayed instead of refetched"
+        assert b"back" in again.content
+
+    @respx.mock
+    def test_a_different_url_on_the_same_host_is_not_confused(self, db, public_dns):
+        """The cache keys on the URL, not the host."""
+        from app.core.evidence_store import store_fetch_result
+
+        route("example.com", "/one").mock(return_value=httpx.Response(200, html="one"))
+        route("example.com", "/two").mock(return_value=httpx.Response(200, html="two"))
+
+        first = fetch(db, "https://example.com/one", check_robots=False)
+        store_fetch_result(db, first)
+        db.commit()
+
+        second = fetch(db, "https://example.com/two", check_robots=False)
+        assert b"two" in second.content
+
+    @respx.mock
+    def test_redirecting_apex_is_reused(self, db, public_dns):
+        """The measured www/apex duplication (D-091).
+
+        A document is stored under its *final* URL, so a request for the
+        redirecting apex would miss a cache keyed only on the canonical URL --
+        and re-pay for the redirect every time. 95 apex hosts spent 3,442
+        requests and stored no document of their own this way.
+        """
+        from app.core.evidence_store import store_fetch_result
+
+        public_dns["www.example.com"] = "93.184.216.34"
+
+        apex = route("example.com", "/").mock(
+            return_value=httpx.Response(301, headers={"location": "https://www.example.com/"})
+        )
+        www = route("www.example.com", "/").mock(
+            return_value=httpx.Response(200, html="<html>home</html>")
+        )
+
+        first = fetch(db, "https://example.com/", check_robots=False)
+        store_fetch_result(db, first)
+        db.commit()
+
+        assert apex.call_count == 1 and www.call_count == 1
+
+        second = fetch(db, "https://example.com/", check_robots=False)
+
+        assert second.content == first.content
+        assert apex.call_count == 1, "the redirect hop was paid for twice"
+        assert www.call_count == 1, "the redirect target was fetched twice"

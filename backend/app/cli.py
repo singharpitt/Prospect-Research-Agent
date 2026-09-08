@@ -279,6 +279,77 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_amplification(args: argparse.Namespace) -> int:
+    """Report request amplification and fail when it exceeds the safe line."""
+    from app.ops.amplification import MAX_SAFE_AMPLIFICATION, measure, worst_hosts
+
+    with session_scope() as session:
+        report = measure(session)
+        worst = worst_hosts(session)
+
+    if args.json:
+        import json
+
+        print(json.dumps(report.as_dict(), indent=2))
+    else:
+        d = report.as_dict()
+        print(f"  distinct URLs        {d['distinct_urls']:>10,}")
+        print(f"  recorded fetches     {d['recorded_fetches']:>10,}")
+        print(f"  actual HTTP requests {d['http_requests']:>10,}")
+        print(f"  requests avoided     {d['cache_hits']:>10,}  ({d['reuse_rate_pct']}% reuse)")
+        print()
+        print(f"  lifetime             {d['amplification_per_distinct_url']:>10.2f}x per distinct URL")
+        print(f"                       {d['amplification_per_recorded_fetch']:>10.2f}x per recorded fetch")
+        if d["window_is_unknown"]:
+            print("  recent window          no snapshot yet - judging on lifetime")
+        else:
+            print(f"  recent window        {d['recent_amplification']:>10.2f}x "
+                  f"({d['window_requests']:,} requests / {d['window_urls']:,} new URLs)")
+        print(f"  safe limit           {MAX_SAFE_AMPLIFICATION:>10.2f}x")
+        print()
+        print("  worst hosts (requests / stored documents):")
+        for host, reqs, docs, ratio in worst:
+            shown = "inf" if ratio == float("inf") else f"{ratio:.1f}"
+            print(f"    {host:<34}{reqs:>7,} / {docs:<5}  {shown:>8}x")
+        print()
+        measured = (d["amplification_per_distinct_url"] if d["window_is_unknown"]
+                    else d["recent_amplification"])
+        print("  \u2714 within the safe limit" if report.is_safe
+              else f"  \u2718 AMPLIFICATION {measured}x EXCEEDS "
+                   f"{MAX_SAFE_AMPLIFICATION}x - do not scale acquisition")
+
+    return 0 if report.is_safe else 1
+
+
+def cmd_intake(args: argparse.Namespace) -> int:
+    """Report organizations entering the pipeline, per day and per source."""
+    from app.ops.amplification import intake_rate
+
+    with session_scope() as session:
+        report = intake_rate(session, days=args.days)
+
+    if args.json:
+        import json
+
+        print(json.dumps(report.as_dict(), indent=2))
+        return 0
+
+    print(f"  {report.total:,} organizations over {report.days_active} active "
+          f"days  ({report.mean_per_day:.1f}/day)\n")
+    print(f"  {'DAY':<14}{'NEW ORGANIZATIONS':>20}")
+    print("  " + "-" * 34)
+    for day, count in report.per_day:
+        bar = "\u2588" * min(40, count // 5)
+        print(f"  {day:<14}{count:>8}  {bar}")
+    print()
+    print(f"  {'SOURCE':<22}{'ORGS':>7}{'BUYERS':>8}{'ACCEPTED':>10}{'ACC/ORG':>9}")
+    print("  " + "-" * 56)
+    for source, orgs, buyers, accepted in report.per_source:
+        rate = accepted / orgs if orgs else 0.0
+        print(f"  {source:<22}{orgs:>7}{buyers:>8}{accepted:>10}{rate:>9.2f}")
+    return 0
+
+
 def cmd_coverage(args: argparse.Namespace) -> int:
     """Print field coverage over the buyer corpus."""
     from app.core.coverage import compute_coverage
@@ -469,6 +540,20 @@ def main(argv: list[str] | None = None) -> int:
 
     cov = sub.add_parser("coverage", help="field-level coverage over the buyer corpus")
     cov.set_defaults(func=cmd_coverage)
+
+    intake = sub.add_parser(
+        "intake", help="organizations entering the pipeline, per day and per source",
+    )
+    intake.add_argument("--days", type=int, default=14, help="lookback window")
+    intake.add_argument("--json", action="store_true", help="machine-readable output")
+    intake.set_defaults(func=cmd_intake)
+
+    amp = sub.add_parser(
+        "amplification",
+        help="report request amplification; exits non-zero above the safe limit",
+    )
+    amp.add_argument("--json", action="store_true", help="machine-readable output")
+    amp.set_defaults(func=cmd_amplification)
 
     surfaces = sub.add_parser(
         "backfill-surfaces",

@@ -133,6 +133,19 @@ def reserve_slot(session: Session, hostname: str) -> float:
     return wait_seconds
 
 
+def record_cache_hit(session: Session, hostname: str) -> None:
+    """Count a request that was avoided by reusing a stored copy.
+
+    Deliberately does not touch ``last_request_at`` or any failure counter: no
+    request was made, so no politeness slot was consumed and no host state
+    changed. This exists purely so amplification remains measurable.
+    """
+    if not hostname:
+        return
+    host = get_or_create_host(session, hostname)
+    host.total_cache_hits += 1
+
+
 def record_success(session: Session, hostname: str, latency_ms: float) -> None:
     host = get_or_create_host(session, hostname)
     host.consecutive_failures = 0

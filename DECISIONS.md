@@ -1934,3 +1934,245 @@ and it would need its own bounded experiment.
 
 Recorded as a limitation rather than worked around: the score uses buyer density
 and people-richness as observable proxies instead of inventing a headcount.
+
+## D-086 — The acquisition audit measured cost per distinct URL, which was wrong by 4×
+
+**Decision.** Acquisition cost is measured per **fetch**, and — where the question
+is politeness or block risk — per **HTTP request from `host_health`**. Never per
+distinct URL. All prior per-request figures in this repository are restated.
+
+**Why.** `ACQUISITION_RATE_AUDIT.md` first divided outcomes by 416 distinct
+attributed URLs, producing 0.0240 accepted/request and 0.3726 useful/request. The
+system had performed **1,698 fetches**, so the true figures are **0.0059** and
+**0.0913** — every request figure was inflated 4.08×.
+
+This was not cosmetic. It produced a **false feasibility verdict**: the audit
+concluded the useful-prospect target needed "186 requests/hour, which this
+infrastructure already exceeded." On the fetch basis it needs **761/hour, 3.8×
+above any rate ever sustained**. It also **inverted the source ranking** —
+`operator_list` appeared best at 0.1111 acc/req but its organizations were fetched
+330 times for 45 URLs, so on fetches `imprint_scale_de` (0.5631 useful/fetch)
+beats it (0.0545) by 10×.
+
+A denominator that counts only what succeeded is not a cost measure.
+
+## D-087 — `raw_documents` cannot measure block rate; `host_health` is the only valid source
+
+**Decision.** Block rate, ban count and request volume are read from
+`host_health`. The corrected baseline is **0.51%**, not 0.2%.
+
+**Why.** `raw_documents` stores only successful fetches, so a block leaves no row.
+Measuring blocking from it is survivorship bias by construction. `host_health`
+records **18,398 requests, 94 blocks, 137 failures**, and **5 permanently banned
+hosts** (`www.kernpunkt.de`, `personio.de`, `bitmovin.com`, `legal.jimdo.com`,
+`www.madebymany.com`, each after 5 consecutive 403/429s). **28 blocked hosts left
+no stored document at all** and were invisible to the original count.
+
+The claim "the system is not being blocked" was half true: it is mostly not
+asking, but where it asks it is blocked, and it has already lost 5 hosts.
+
+## D-088 — An empty job queue is not evidence that the scheduler is healthy
+
+**Decision.** Queue depth alone never answers "is the scheduler the bottleneck?"
+Intake cadence must be measured alongside it.
+
+**Why.** The audit read "0 pending jobs" as exoneration and answered "No" to the
+scheduler question, while its own text said "starved, not saturated" — naming the
+failure it then dismissed. An empty queue is equally the signature of a queue that
+is never fed. The evidence for starvation was in the `sources` table:
+`source.discover` ran **3 times in 7.25 days, all on one day**; organizations were
+created on **3 distinct days**; and `dba_directory` recorded
+`records_seen=607, organizations_created=50` under a hard `"limit": 50` —
+discarding 92% of what it had already found.
+
+## D-089 — The Studio Gong result does not generalise; the title gate is a minority constraint
+
+**Decision.** The title-anchored extractor is a real defect but is **not** the
+primary cause of low prospect yield. Intake starvation (D-088) is.
+
+**Why.** The audit generalised one company into a corpus-wide root cause. The
+database refuses it. All **21** strictly person-shaped unattached addresses belong
+to **Studio Gong alone** — no other organization contributes one. Of **68**
+organizations whose team/about pages are already stored, **50 (74%) hold zero
+non-role emails**; only 5 hold more than two. Studio Gong's 27 is the maximum of
+the distribution, ~3× the next largest.
+
+The remainder of the "29 person-shaped" addresses were role accounts the
+`is_role_account` classifier failed to flag (`investor.relations`,
+`corporate.secretariat`, `bewerbung`, `presse`). Genuine person-shaped non-Gong
+addresses number about **7**.
+
+A further contradiction of the proposed mechanism: the claim was that statutory
+officers rarely publish direct emails, yet **all four Studio Gong Managing
+Directors have person-linked emails**, and three of the ten system-wide accepted
+prospects are exactly those officers.
+
+The finding stands as a *local* one — 16 of 23 addresses (70%) pair to a named
+person in one DOM card, and Florian Schwantes, *Sales-Manager New Business*, was
+discarded — but a 70% pair rate on the distribution maximum is not a corpus rate.
+
+## D-090 — 42.8× request amplification, previously dismissed as benign
+
+**Decision.** Recorded as an open defect. Nothing is scaled until it is diagnosed.
+
+**Why.** The audit reported a 3.95× refetch ratio from `raw_documents` and
+dismissed it as cross-stage re-reads without evidence. `host_health` shows
+**18,398 requests against 430 distinct URLs — 42.8×**. At the intake volumes the
+audit contemplates (~18,000 fetches/day) this becomes ~770,000 HTTP requests/day,
+which would ban us broadly. Five hosts are already banned.
+
+## D-091 — Amplification was duplicate job execution, not an impolite crawler
+
+**Decision.** A recent-success cache (6h TTL) sits in `fetch()`, the one place
+every caller goes through. `max_age=None` opts out where freshness is the
+question being asked.
+
+**Why.** 18,398 HTTP requests produced 430 distinct URLs. The fetch layer itself
+was correct — one politeness slot per real request, at two call sites. The waste
+was above it: the dedup index covers `status='pending'` only, so a *completed*
+job never blocks an identical successor. `buyer.discover` ran **10–12 times** for
+25 organizations, five minutes apart in places, re-fetching pages whose content
+could not have changed. 610 redundant runs across the three network-producing
+handlers.
+
+The second cause was structural: 95 apex hosts spent **3,442 requests and stored
+zero documents**, because each 301s to `www.` and documents are keyed by *final*
+URL. Two hostnames for one site meant two politeness budgets, two robots fetches
+and two ban states.
+
+Not fixed by changing dedup semantics: a completed job's inputs may genuinely
+have changed, and narrowing the index to `pending` was a deliberate earlier
+decision (D-046). Caching the *fetch* keeps job semantics intact while removing
+the cost.
+
+## D-092 — Intake was starved by configuration, not by supply
+
+**Decision.** `limit` is a per-run ramp budget, not a ceiling. A persistent
+cursor in `Source.config` makes each run take the next window. A
+`maintenance.source_intake` sweep runs every 2 hours.
+
+**Why.** `source.discover` ran **3 times in 7.25 days, all on one day**.
+Organizations were created on **3 distinct days**. `dba_directory` had seen 607
+records and created 50 under a hard `"limit": 50` — 92% discarded and still
+sitting there. Five of six sources were hand-typed domain lists.
+
+Measured after the change: the sweep walked the remaining backlog to 299/299
+**with no manual intervention**, adding 99 organizations and 5 accepted prospects
+at 4.14× amplification.
+
+## D-093 — HTML entities must be decoded at extraction, not tolerated downstream
+
+**Decision.** `_clean()` calls `html.unescape` before collapsing whitespace.
+
+**Why.** selectolax resolves entities in element text but not in attribute
+values, so a role read from an `alt` or `title` attribute shipped literally:
+"President, Global Supply Chain &amp; Procurement" reached a stored prospect and
+tripped the `a_title_is_not_prose` invariant. One choke point, so every extracted
+value is covered rather than the one field that happened to be noticed.
+
+## D-094 — A metric computed over a deduplicating table cannot measure duplication
+
+**Decision.** The amplification guard measures `host_health.total_requests`
+deltas against periodic snapshots in `system_metrics`. It never counts rows in
+`raw_documents`.
+
+**Why.** This is the most serious defect of the phase, and independent review
+found it after I had shipped it.
+
+The first guard divided rows in `raw_documents` by distinct URLs in the same
+table. But `store_fetch_result` deduplicates on `(url_sha256, content_sha256)`
+and bumps `fetch_count` instead of inserting — so **re-fetching one URL fifty
+times creates one row**. The ratio was pinned near 1.0 *by construction*. It
+reported "safe" at a real 23×, and reported "safe" in a test that simulated a
+10,000× crawler. It was also blind by definition to the largest waste category:
+298 hosts spent 5,260 requests and stored no document at all, contributing to
+neither numerator nor denominator.
+
+**My own test encoded the correct expectation and failed.** I had written down
+the right requirement and shipped an implementation that did not meet it —
+which is the same failure mode as D-081 ("a scoring discount is not a rule"),
+one layer up: *a metric that cannot fail is not a guard.*
+
+A lifetime ratio is also wrong, in the opposite direction: `host_health` counters
+are cumulative and can never be worked off, so the 18,398 pre-fix requests would
+block intake forever. The guard now judges a window, and falls back to the
+lifetime figure only when no snapshot exists — failing closed, because with no
+delta to judge, guessing "safe" is how a broken crawler gets scaled.
+
+## D-095 — A number equal to the switchboard is not a person's phone, whenever it is learned
+
+**Decision.** A person's phone is rejected when it equals the organization's, and
+any person phone that later proves to be the switchboard is cleared.
+
+**Why.** Found live by the invariant suite after the ramps: Anna Ball, Client
+Services Director, carried `+441179106050` — byte-identical to her employer's
+switchboard. Structured person data (JSON-LD) prints the company number inside
+the person's block, and it was stored without comparison. Shipping it means
+shipping "call reception and ask for Anna" as a direct line, which is the exact
+overclaim the contact model exists to prevent, and the same defect class the
+project already fixed once for company-wide numbers.
+
+Rejecting at the assignment point is not sufficient on its own: buyer discovery
+reads structured person data *before* `_store_contact_details` chooses the
+organization's number, so a person's phone can predate knowledge of the
+switchboard. Clearing retroactively is what makes the ordering irrelevant.
+
+## D-096 — A positional cursor cannot survive a directory that changes
+
+**Decision.** Resume by *content*: `cursor_mark` stores the sort key of the last
+record handed over, and a run takes everything ranking after it. The positional
+`cursor` is retained for reporting and the exhaustion check only.
+
+**Why.** The order is `sha256(domain)` — stable per domain, but the cursor was an
+*index* into the filtered list. Remove one member that sorts early and every
+later member shifts down one position, so a resume at index N skips exactly one
+member, permanently and silently. Additions shift the other way and re-process.
+With 299 live members and a directory that is edited by its association, drift is
+a matter of when, not if.
+
+A content mark is immune because it asks "what comes after this domain's rank?"
+rather than "what is at slot N?" — a question whose answer does not depend on how
+many rows precede it.
+
+Backfill deliberately skipped for `dba_directory`: only 98 of its 299 members
+produced a prospect, so a mark derived from those would re-yield the 201 that
+were ingested without one. Its positional cursor is accurate for the run that
+produced it, and marks populate naturally from the next source onward.
+
+## D-097 — `enqueue` cannot report whether it deduplicated
+
+**Decision.** The intake sweep checks explicitly for an outstanding
+`source.discover` before enqueuing, rather than inferring it from `enqueue`'s
+return value.
+
+**Why.** Two defects with one cause, both found by tests written to reproduce
+them.
+
+`enqueue` uses `ON CONFLICT DO UPDATE`, which returns the **existing** row's id,
+not `None` — so `if enqueue(...) is not None` counted a deduplicated job as newly
+enqueued. Every sweep reported work it had not created.
+
+Worse, the partial unique index covers `status='pending'` only (D-046). A
+`source.discover` running longer than the 2-hour sweep interval is `running`, so
+its key suppresses nothing and the next sweep enqueues a concurrent twin. Both
+walk the same window and re-fetch every member — the amplification root cause
+reappearing one layer up, in the code written to prevent it.
+
+Not fixed by widening the index: dedup-against-pending is deliberate, and a
+completed job's inputs may genuinely have changed. The sweep is the right place
+to ask "is this source already being worked?"
+
+## D-098 — Intake had no metric, which is why starvation was invisible
+
+**Decision.** `python -m app.cli intake` reports NEW ORGANIZATIONS / DAY and NEW
+ORGANIZATIONS / SOURCE with their buyer and accepted yield.
+
+**Why.** The original failure looked healthy from every angle that was measured:
+0 pending jobs, 0.2% block rate, tests passing. Nothing counted organizations
+entering the pipeline, so nothing could show that discovery had run three times
+in 7.25 days. The first run of the new metric makes it plain — 13, 30, 100, then
+**249** in a day — and shows `dba_directory` is now the top-yielding source at 18
+accepted from 98 productive organizations.
+
+A queue depth of zero means "starved" or "keeping up"; only an intake rate
+distinguishes them.

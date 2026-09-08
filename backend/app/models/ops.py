@@ -161,6 +161,12 @@ class HostHealth(Base, TimestampMixin):
     total_requests: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     total_failures: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     total_blocks: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
+    # Requests avoided by serving a recently stored copy. Counted so that
+    # amplification stays measurable rather than being merely fixed once
+    # (D-091): requests/(requests+cache_hits) is the live reuse rate.
+    total_cache_hits: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, default=0, server_default="0"
+    )
     avg_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     # Set when a host has repeatedly blocked us: stop contacting it entirely.
     is_banned: Mapped[bool] = mapped_column(

@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -42,6 +42,14 @@ BLOCK_STATUSES = frozenset({401, 403, 429})
 TRANSIENT_STATUSES = frozenset({408, 425, 500, 502, 503, 504, 522, 524})
 
 DEFAULT_MAX_REDIRECTS = 5
+
+# How recently a stored copy of a URL must have been fetched for a caller to be
+# handed it instead of a new request. Measured cause of the 42.8x amplification
+# (D-091): the same page was re-fetched by successive stages, and by repeat runs
+# of the same job minutes apart, because nothing consulted what was already on
+# disk. A page that was fetched within this window cannot have changed in a way
+# that matters to extraction, and asking again is pure cost to us and to the host.
+FRESH_FETCH_TTL = timedelta(hours=6)
 
 
 class FetchError(Exception):
@@ -186,16 +194,28 @@ def fetch(
     timeout: float | None = None,
     check_robots: bool = True,
     extra_headers: dict[str, str] | None = None,
+    max_age: "timedelta | None" = FRESH_FETCH_TTL,
 ) -> FetchResult:
     """Fetch a URL safely and politely.
 
     Raises :class:`FetchError` on failure. ``FetchError.permanent`` tells the
     caller whether a retry could ever help -- retrying a 403 or an SSRF
     rejection only wastes budget and antagonises the host.
+
+    ``max_age`` serves a recently stored copy instead of making a request. Pass
+    ``None`` to force the network -- domain verification does, because it is
+    asking whether the host answers *now*, not what it said earlier.
     """
     settings = get_settings()
     max_bytes = max_bytes or settings.crawl_max_response_bytes
     timeout = timeout or settings.crawl_timeout_seconds
+
+    if max_age is not None:
+        cached = _recent_document(session, url, max_age, max_bytes)
+        if cached is not None:
+            log.debug("fetch.cache_hit", url=url, age_ttl_hours=max_age.total_seconds() / 3600)
+            _record_cache_hit(session, cached.hostname or "")
+            return cached
 
     try:
         target = assert_safe_url(url)
@@ -318,6 +338,78 @@ def fetch(
     raise AssertionError("fetch loop exited without a result")  # pragma: no cover
 
 
+def _recent_document(session: Session, url: str, ttl: timedelta, max_bytes: int):
+    """Return a recently stored copy of ``url``, or None.
+
+    Imported lazily: ``evidence_store`` imports this module for ``FetchResult``,
+    so a module-level import would be circular.
+    """
+    from app.core.evidence_store import read_document, sha256_hex
+    from app.core.normalize import canonical_url
+    from app.models.evidence import RawDocument
+    from sqlalchemy import or_, select
+
+    canonical = canonical_url(url) or url
+    cutoff = datetime.now(timezone.utc) - ttl
+
+    # Documents are keyed by *final* URL, so a request for a redirecting apex
+    # (dropbox.com -> www.dropbox.com) is stored under the www name and would
+    # miss on the requested URL alone. That miss is precisely the measured
+    # www/apex duplication: 95 apex hosts spent 3,442 requests and stored zero
+    # documents of their own. Matching the request URL as well as the canonical
+    # one is what lets the second stage reuse the first stage's redirect.
+    document = session.execute(
+        select(RawDocument)
+        .where(
+            or_(
+                RawDocument.url_sha256 == sha256_hex(canonical),
+                RawDocument.url == url,
+            ),
+            RawDocument.fetched_at >= cutoff,
+            # Only a success may be served from cache. Replaying a 404 or a
+            # block would make a transient failure permanent, and the caller
+            # could never discover that the page had come back.
+            RawDocument.http_status >= 200,
+            RawDocument.http_status < 300,
+        )
+        .order_by(RawDocument.fetched_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if document is None:
+        return None
+
+    # A document truncated at a smaller cap than this caller asked for is not a
+    # substitute for it. Domain verification stores at 512KB; buyer and contact
+    # extraction ask for 1MB, and a team page's tail is exactly where the people
+    # are. Serving the short copy silently degrades extraction rather than
+    # failing, so the truncated ones are a cache miss for a larger request.
+    if (document.response_meta or {}).get("truncated") and document.byte_size < max_bytes:
+        return None
+
+    try:
+        content = read_document(document)
+    except (OSError, ValueError) as exc:
+        # The row survives without its blob after an evidence purge. That is a
+        # cache miss, not an error -- fall through to the network.
+        log.info("fetch.cache_blob_missing", url=canonical, error=str(exc)[:200])
+        return None
+
+    meta = document.response_meta or {}
+    return FetchResult(
+        url=document.url,
+        final_url=meta.get("final_url") or document.url,
+        status_code=document.http_status,
+        content=content,
+        headers=meta.get("headers") or {},
+        content_type=document.content_type,
+        elapsed_ms=0.0,
+        redirect_chain=list(meta.get("redirect_chain") or []),
+        truncated=bool(meta.get("truncated")),
+        hostname=document.hostname or "",
+    )
+
+
 def _ensure_robots(session: Session, hostname: str, *, timeout: float, max_bytes: int) -> None:
     """Fetch and cache robots.txt if it is missing or stale.
 
@@ -379,6 +471,20 @@ def _reserve(session: Session, hostname: str) -> float:
     except Exception:
         session.rollback()
         raise
+
+
+def _record_cache_hit(session: Session, hostname: str) -> None:
+    """Count an avoided request. Never commits.
+
+    A cache hit happens inside the caller's transaction and makes no network
+    call, so unlike the politeness recorders this must not commit -- doing so
+    would publish half of the caller's work. A lost counter on rollback is
+    acceptable; a partially committed job is not.
+    """
+    try:
+        politeness.record_cache_hit(session, hostname)
+    except Exception:  # pragma: no cover - a metric must never break a fetch
+        log.info("fetch.cache_hit_uncounted", hostname=hostname)
 
 
 def _record_success(session: Session, hostname: str, latency_ms: float) -> None:

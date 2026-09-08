@@ -281,3 +281,65 @@ regression on data already collected — not on data not yet seen.
 **Verified before trusting each rule:** every stored person and title re-checked
 against the new rules — zero rejected. Every real officer preserved across six
 live German imprints, including two multi-person boards.
+
+| L-26 | Cost measured per distinct URL, not per fetch — every request figure inflated 4.08× | independent Opus review | ✅ corrected, D-086 |
+| L-27 | Block rate read from a table holding only successful fetches | independent Opus review | ✅ corrected, D-087 |
+| L-28 | "0 pending jobs" mistaken for scheduler health when it also signals starvation | independent Opus review | ✅ corrected, D-088 |
+| L-29 | Root cause generalised from n=1 company | independent Opus review | ✅ corrected, D-089 |
+| L-30 | 42.8× request amplification dismissed without evidence | independent Opus review | ⬜ open, D-090 |
+
+**Acquisition rate audit verification.** 1,499 tests passing (exit 0); 28 live
+invariants clean; database byte-identical before and after the audit (143 orgs /
+1,698 documents / 176 people / 10 accepted) — the audit was read-only by
+construction.
+
+**The recurring lesson, now at the level of measurement rather than extraction:**
+the earlier rounds established that a fix passing its own tests and a live-table
+check can still be wrong. This round shows the same is true of an *analysis*. Every
+individual number in the audit's first draft was a real query result; the composite
+was still misleading, because the denominators had been chosen from tables that
+record only successes. **A measurement that counts only what worked is not a
+measurement of cost.**
+
+| L-31 | The amplification guard could not detect amplification — it divided rows in a deduplicating table | independent Opus review | ✅ fixed, D-094 |
+| L-32 | A switchboard reached a person's phone column via structured data | live invariant suite | ✅ fixed, D-095 |
+| L-33 | Cache missed the redirect case it was written to fix | independent Opus review | ✅ fixed |
+| L-34 | Truncated documents served to callers that requested more bytes | independent Opus review | ✅ fixed |
+| L-35 | Cursor advanced past candidates that failed to ingest, losing them | independent Opus review | ✅ fixed |
+| L-36 | Cursor drifts if directory membership changes (positional, not content-based) | independent Opus review | ⬜ open |
+| L-37 | A >2h `source.discover` can be double-enqueued — dedup covers `pending` only | independent Opus review | ⬜ open |
+
+**Execution phase verification.** 1,540 tests passing, exit 0 (was 1,499). 28
+live invariants: 0 critical, 0 high, 1 medium (a genuine dual-role Diageo title,
+correctly flagged rather than falsely claimed). Zero new host bans across three
+ramps and 2,820 requests.
+
+**Negative tests confirmed meaningful.** Each new protection was verified to fail
+when removed: disabling the cache fails `test_second_fetch_of_same_url_makes_no_request`
+and `test_cache_hit_is_counted`; removing the switchboard clear fails
+`test_the_company_number_is_rejected_for_a_person`.
+
+**The lesson, one layer up from D-081.** That decision said "a scoring discount is
+not a rule." This round says **a metric that cannot fail is not a guard.** The
+amplification check passed every test I wrote for its arithmetic while being
+structurally incapable of measuring the thing it was named after — and the test
+that would have caught it, which I had already written, was never run before I
+moved on. Writing the right expectation down is not the same as checking it.
+
+| L-36 | Cursor drift on directory membership change | reproduction test, then end-to-end adapter test | ✅ fixed, D-096 |
+| L-37 | A >2h `source.discover` could be double-enqueued | reproduction test | ✅ fixed, D-097 |
+| L-38 | `enqueue` returns the existing row on conflict, so the sweep counted dedups as new work | the L-37 reproduction test | ✅ fixed, D-097 |
+
+**Checkpoint verification.** 1,550 tests passing (was 1,540); 28 invariants with
+0 critical and 0 high; no schema drift; backup restore-verified at 392
+organizations and 361 people; API latency 10–130 ms.
+
+**Both hardening fixes were proven by removal.** Reverting the content cursor
+fails `test_no_member_is_skipped_when_the_directory_changes`; reverting the
+outstanding-job check fails both `test_a_running_discover_blocks_a_second_sweep`
+and `test_a_pending_discover_still_blocks_a_second_sweep`.
+
+**L-38 was not in the review's report.** It surfaced only because the L-37
+reproduction test asserted on the *count* of enqueued jobs rather than on the
+absence of a duplicate — the sweep had been reporting work it never created.
+Writing the test to measure the outcome rather than the symptom is what found it.

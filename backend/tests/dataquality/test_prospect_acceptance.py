@@ -295,3 +295,87 @@ class TestContactConfidence:
             has_organization_phone=True,
         )
         assert 0 < score < MIN_CONTACT_CONFIDENCE
+
+
+class TestSwitchboardIsNeverAPersonPhone:
+    """A company number in a person's column is "call reception and ask for
+    Anna" shipped as a direct line (D-095).
+
+    Found live: Anna Ball, Client Services Director, carried
+    +441179106050 -- byte-identical to her employer's switchboard. Structured
+    person data (JSON-LD) prints the company number inside the person's block,
+    and it was stored without comparison.
+    """
+
+    def test_the_company_number_is_rejected_for_a_person(self, db):
+        from app.models.base import OrgStatus
+        from app.models.organization import Organization
+        from app.models.person import Person
+        from app.workers.handlers.buyers import _store_contact_details
+        from app.extraction.contact import ContactDetails, PhoneCandidate
+
+        org = Organization(
+            canonical_name="Village Design", normalized_name="village design",
+            name_block_key="vill-desi-2", status=OrgStatus.QUALIFIED,
+            country_code="GB",
+        )
+        db.add(org)
+        db.flush()
+
+        person = Person(
+            organization_id=org.id, full_name="Anna Ball",
+            normalized_name="anna ball", title_raw="Client Services Director",
+            phone="+441179106050",
+        )
+        db.add(person)
+        db.flush()
+
+        details = ContactDetails()
+        details.phones.append(
+            PhoneCandidate(
+                e164="+441179106050", display="0117 910 6050", country_code="GB",
+                number_type="fixed_line", confidence=0.8, locator="footer",
+            )
+        )
+        _store_contact_details(db, org, None, details)
+        db.flush()
+        db.refresh(person)
+
+        assert org.phone == "+441179106050"
+        assert person.phone is None, "the switchboard must not remain on the person"
+
+    def test_a_genuine_direct_line_survives(self, db):
+        from app.models.base import OrgStatus
+        from app.models.organization import Organization
+        from app.models.person import Person
+        from app.workers.handlers.buyers import _store_contact_details
+        from app.extraction.contact import ContactDetails, PhoneCandidate
+
+        org = Organization(
+            canonical_name="Village Design Two", normalized_name="village design two",
+            name_block_key="vill-desi-3", status=OrgStatus.QUALIFIED,
+            country_code="GB",
+        )
+        db.add(org)
+        db.flush()
+
+        person = Person(
+            organization_id=org.id, full_name="Bea Cole",
+            normalized_name="bea cole", title_raw="Founder",
+            phone="+441179106099",
+        )
+        db.add(person)
+        db.flush()
+
+        details = ContactDetails()
+        details.phones.append(
+            PhoneCandidate(
+                e164="+441179106050", display="0117 910 6050", country_code="GB",
+                number_type="fixed_line", confidence=0.8, locator="footer",
+            )
+        )
+        _store_contact_details(db, org, None, details)
+        db.flush()
+        db.refresh(person)
+
+        assert person.phone == "+441179106099", "a distinct number is a real direct line"

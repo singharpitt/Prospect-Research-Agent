@@ -184,9 +184,42 @@ class AssociationDirectoryAdapter(SourceAdapter):
 
     @property
     def limit(self) -> int | None:
-        """Hard ceiling on candidates yielded, for a bounded pilot."""
+        """How many *new* candidates this run may yield.
+
+        A ramp budget, not a hard ceiling on the source: combined with
+        ``cursor`` below, each run takes the next ``limit`` members in the
+        deterministic order rather than re-yielding the same first N. That is
+        what turns a one-shot pilot into continuous intake (D-092).
+        """
         value = self.config.get("limit")
         return int(value) if value else None
+
+    @property
+    def cursor(self) -> int:
+        """How many members of the deterministic order are already processed.
+
+        Persisted in ``Source.config`` so a run resumes where the last one
+        stopped. Without it, raising ``limit`` re-walks the members already
+        ingested: harmless, because resolution matches them to their existing
+        organizations, but it spends the whole budget re-confirming known
+        companies and never reaches the backlog.
+        """
+        try:
+            return max(0, int(self.config.get("cursor") or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    @property
+    def cursor_mark(self) -> str | None:
+        """Sort key of the last member actually handed over, if any.
+
+        Preferred over :attr:`cursor` because it survives membership change. A
+        positional cursor is an index into the filtered list: drop one member
+        that sorts early and every later position shifts by one, so a resume at
+        index N skips exactly one member, permanently and silently (D-096).
+        """
+        mark = self.config.get("cursor_mark")
+        return str(mark) if mark else None
 
     @staticmethod
     def _selection_rank(registrable: str) -> str:
@@ -253,13 +286,57 @@ class AssociationDirectoryAdapter(SourceAdapter):
             seen.add(entry.registrable)
             resolvable.append(entry)
 
-        if self.limit is not None:
-            resolvable.sort(key=lambda e: self._selection_rank(e.registrable or ""))
-            resolvable = resolvable[: self.limit]
+        # Sort unconditionally. The order must be stable across runs for the
+        # cursor to mean anything; sorting only when a limit was set made the
+        # order depend on configuration.
+        resolvable.sort(key=lambda e: self._selection_rank(e.registrable or ""))
 
-        for entry in resolvable:
+        # Resume by content where a mark exists, by index only on the first
+        # run. Everything whose rank sorts at or before the mark is already
+        # done; everything after it is outstanding, however the list has
+        # shifted underneath us.
+        # A source whose backlog was walked before content marks existed has a
+        # position but no mark. Trusting the position is right there: it is
+        # accurate for the run that produced it, and inventing a mark from
+        # partial data would re-yield members already ingested.
+        mark = self.cursor_mark
+        if mark is not None:
+            pending = [e for e in resolvable if self._selection_rank(e.registrable or "") > mark]
+            start = len(resolvable) - len(pending)
+        else:
+            start = min(self.cursor, len(resolvable))
+            pending = resolvable[start:]
+
+        if not pending:
+            # The backlog is exhausted. Re-walking from zero would re-confirm
+            # every known member and discover nothing, so stop and say so.
+            log.info(
+                "association_directory.backlog_exhausted",
+                url=url, total=len(resolvable), cursor=start,
+            )
+            self.result.candidates_yielded = 0
+            return
+
+        window = pending
+        if self.limit is not None:
+            window = window[: self.limit]
+
+        for offset, entry in enumerate(window):
             yield self._candidate(entry, document_id=document_id, url=url)
             self.result.candidates_yielded += 1
+            # Advance per candidate, not once per window. Advancing by the
+            # *planned* window size moved the cursor past members the consumer
+            # never successfully ingested -- and because ingest failures are
+            # swallowed and skipped, a systematic failure would silently burn
+            # the rest of the backlog with no way to recover but a manual
+            # rewind. Advancing here means the cursor is only ever ahead of
+            # candidates that were actually handed over, and it rides the
+            # consumer's per-candidate commit.
+            self.advance_cursor(
+                start + offset + 1,
+                total=len(resolvable),
+                mark=self._selection_rank(entry.registrable or ""),
+            )
 
     def _candidate(self, entry: DirectoryEntry, *, document_id, url: str) -> OrgCandidate:
         candidate = OrgCandidate(

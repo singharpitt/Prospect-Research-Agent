@@ -201,7 +201,10 @@ def _probe(
     try the ``www`` variant.
     """
     try:
-        result = fetch(session, url, check_robots=True, max_bytes=512 * 1024)
+        # No cache here: verification asks whether the host answers *now* and
+        # what it redirects to. A stored copy cannot answer that, and serving
+        # one would let a dead domain keep verifying itself indefinitely.
+        result = fetch(session, url, check_robots=True, max_bytes=512 * 1024, max_age=None)
     except FetchError as exc:
         # A 403/429 means the host exists and refused *us*; a DNS or connection
         # failure means it may not exist at all. Conflating the two would

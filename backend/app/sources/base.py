@@ -132,6 +132,35 @@ class SourceAdapter(ABC):
         self.config: dict[str, Any] = dict(source.config or {})
         self.result = DiscoveryResult()
 
+    def advance_cursor(
+        self,
+        position: int,
+        *,
+        total: int | None = None,
+        mark: str | None = None,
+    ) -> None:
+        """Persist how far through its backlog this source has read (D-092).
+
+        Stored in ``Source.config`` so intake resumes rather than restarting.
+        The write is a whole-dict reassignment because SQLAlchemy does not
+        track mutation inside a JSONB value -- updating the dict in place would
+        look like a no-op and the cursor would silently never move.
+
+        ``mark`` is the *content* cursor: a sort key for the last record
+        actually handed over. Resuming after a mark is immune to membership
+        change, whereas ``position`` is an index that shifts by one whenever the
+        directory gains or loses a member -- silently skipping somebody (D-096).
+        ``position`` is retained for reporting and for the exhaustion check.
+        """
+        config = dict(self.source.config or {})
+        config["cursor"] = int(position)
+        if total is not None:
+            config["backlog_total"] = int(total)
+        if mark is not None:
+            config["cursor_mark"] = str(mark)
+        self.source.config = config
+        self.config = dict(config)
+
     @abstractmethod
     def discover(self) -> Iterator[OrgCandidate]:
         """Yield candidate organizations.

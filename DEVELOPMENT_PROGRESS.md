@@ -168,3 +168,162 @@ employers detected, closing the gap D-078 documented rather than fixed.
 **2.92 useful prospects per organization, beating the hand-picked cohort's
 2.67.** The full membership underperforms only because 37 of 50 fall in the low
 band at 0.54. The source is useful; the selection was not.
+
+---
+
+## Acquisition rate audit — diagnosis only, no code changed
+
+`ACQUISITION_RATE_AUDIT.md`. Requested question: why has the system produced only
+~10 accepted prospects? No feature work; no production behaviour altered; the
+database is byte-identical before and after (143 orgs / 1,698 documents / 176
+people / 10 accepted).
+
+**Required vs current.**
+
+| | Required (50k/mo) | Current | Gap |
+|---|---|---|---|
+| accepted/day | 1,667 | **1.38** | **1,208×** |
+| useful/day | 1,667 | 21.4 | 78× |
+| accepted/**fetch** | ≥0.33 | **0.0059** | 56× |
+| fetches/hour | 761 (useful) / ~11,750 (accepted) | peak 198 | 3.8× / 59× |
+
+**Where the volume disappears.** 81 of 143 organizations (57%) produced zero
+buyers, and **60 of those were crawled** — 154 URLs, 37% of the attributed budget,
+spent on organizations that yielded no person. Then 166 of 176 buyers (94%) never
+obtained a person-level contact. 120 of 130 emails in the database are attached to
+no person at all.
+
+**The audit's first draft was substantially wrong, and an independent Opus review
+found 10 defects — all confirmed against the database and corrected in place.**
+The document retains the original text with corrections marked rather than
+silently rewriting itself. The consequential ones:
+
+- Cost was measured per **distinct URL (416)** instead of per **fetch (1,698)**,
+  inflating every request figure 4.08× (D-086). This produced a **false
+  feasibility verdict** — "186 req/hour, already exceeded" — where the true
+  requirement is **761/hour, 3.8× above any rate ever sustained**.
+- The source ranking **inverted** on the corrected denominator: `operator_list`
+  falls from 1st to 4th, `imprint_scale_de` leads at 0.5631 useful/fetch vs 0.0545.
+- Block rate was measured from a table that stores only successes (D-087). True
+  rate **0.51%**, with **5 hosts permanently banned** and 28 blocked hosts
+  invisible to the original count.
+- "0 pending jobs" was read as scheduler health (D-088). Intake is throttled in
+  configuration: `source.discover` ran **3 times in 7.25 days**, and
+  `dba_directory` discards **557 of 607** records under `"limit": 50`.
+- The root cause was generalised from **one company** (D-089). All 21 person-shaped
+  unattached addresses belong to Studio Gong; **50 of 68** organizations with
+  stored team pages hold zero non-role emails.
+- A 42.8× request amplification was dismissed as benign (D-090).
+
+**Corrected conclusion.** The primary bottleneck is **organization intake**, not
+the title gate. The title gate is real — Studio Gong pairs 16 of 23 staff
+addresses (70%) to a named person in one DOM card, and *Sales-Manager New
+Business* Florian Schwantes was discarded — but it binds on a minority of
+organizations. **50,000 useful prospects/month is plausible at ~18,000 fetches/day
+(4% of ceiling); 50,000 accepted prospects/month is not reachable on this
+architecture** at any polite crawl rate.
+
+Recommendation is unthrottle intake first, run the zero-request re-extraction in
+parallel because it is free, and **expect it to fail its own 15% kill criterion** —
+that failure being the finding. Nothing implemented, as directed.
+
+---
+
+## Execution phase — amplification fixed, intake unthrottled and automated
+
+`REQUEST_AMPLIFICATION_AUDIT.md` and `ACQUISITION_PROGRESS.md`.
+
+**The measured outcome, baseline → now:**
+
+| | Baseline | Now |
+|---|---:|---:|
+| organizations | 143 | **392** |
+| **accepted prospects** | **10** | **28** (2.8×) |
+| **useful prospects** | **155** | **331** (2.1×) |
+| ramp amplification | 42.8× | **4.12×** |
+| hosts banned | 5 | **5 — zero new** |
+
+**Milestone 1 (10 → 25 accepted) achieved at 28.**
+
+**Where the 18,398 requests went.** The fetch layer was correct — one politeness
+slot per real request, two call sites. The waste sat above it: the dedup index
+covers `pending` only, so a completed job never blocks its own successor, and
+`buyer.discover` ran 10–12 times for 25 organizations. Separately, 95 apex hosts
+spent 3,442 requests and stored **zero** documents, because each redirects to
+`www.` and documents are keyed by final URL. There was no fetch cache anywhere.
+
+**Zero-request extraction check: killed at 2.0% against a 15% criterion** — a
+7.5× miss, with 17 of 20 pairs from the single company the earlier audit had
+generalised from. Recorded, criterion not relaxed, effort stopped there.
+
+**Intake automation works in practice, not just in code.** After ramps 1 and 2
+were driven by hand, the 2-hourly sweep walked the remaining backlog to
+`cursor 299/299` unattended.
+
+**The defect worth naming.** Independent review found my amplification guard
+structurally incapable of detecting amplification: it divided rows in
+`raw_documents` by distinct URLs in the same table, but that table deduplicates,
+so fifty fetches of one URL make one row. The ratio was pinned near 1.0 by
+construction — "safe" at a real 23×, "safe" at a simulated 10,000×. **My own
+test encoded the correct expectation and failed**, and I had not run it before
+declaring the phase's safety guard done. It now measures `host_health` request
+deltas against snapshots (D-094).
+
+Four further review defects fixed: the cache missed the redirect case it was
+built for; truncated documents were served to callers that asked for more; the
+cursor advanced past candidates that failed to ingest, losing them permanently;
+a never-run source could never bootstrap. Two remain open and recorded (cursor
+drift on directory membership change; a >2h discover job can be double-enqueued).
+
+**And one my own tooling caught after the ramps:** Anna Ball's stored phone was
+byte-identical to her employer's switchboard — "call reception and ask for Anna"
+as a direct line. Fixed at assignment and retroactively, because the
+organization's number is chosen *after* the person's (D-095).
+
+1,540 tests passing (was 1,499). 28 invariants: 0 critical, 0 high.
+
+---
+
+## Hardening + checkpoint — both open defects closed
+
+**Defect 1 — cursor drift (L-36 → D-096).** The cursor was an index into a
+hash-ordered list. Removing one member shifted every later position by one, so a
+resume skipped exactly one member, permanently and silently. Now resumes by
+content mark. Proven end-to-end: a test drives the real adapter twice across a
+membership change and fails against the old positional resume.
+
+**Defect 2 — overlapping discovery (L-37 → D-097).** Two bugs, one cause. The
+dedup index covers `pending` only, so a discover job outliving the 2h sweep was
+`running` and suppressed nothing — a concurrent twin would re-walk the window and
+re-fetch every member. And `enqueue` uses `ON CONFLICT DO UPDATE`, which returns
+the *existing* row's id rather than `None`, so the sweep counted deduplicated
+jobs as newly created. The reproduction test caught the second bug, which had not
+been reported.
+
+**Intake is now measurable (D-098).** `python -m app.cli intake` reports new
+organizations per day and per source. The first run shows exactly what was
+invisible before:
+
+```
+  2026-08-29   13     2026-09-05  100
+  2026-08-30   30     2026-09-07  249
+
+  dba_directory      orgs=98  buyers=213  accepted=18   0.18/org
+  operator_list      orgs= 5  buyers= 20  accepted= 5   1.00/org
+  imprint_scale_de   orgs=22  buyers= 62  accepted= 4   0.18/org
+  greenhouse         orgs= 7  buyers= 30  accepted= 0   0.00/org
+```
+
+**Checkpoint verification, all gates:**
+
+| Gate | Result |
+|---|---|
+| full test suite | **1,550 passing, exit 0** |
+| live invariants | 28 checked — 0 critical, 0 high, 1 medium |
+| schema drift | 14 tests passing, no drift |
+| backup + restore | **VERIFIED** — 392 orgs, 361 people restored at `c4a1f7d9b210` |
+| API latency | stats 10 ms · prospects 130 ms · orgs 90 ms · CSV export 60 ms |
+| amplification guard | within limit |
+
+`dba_directory` is exhausted at 299/299 and correctly yields nothing on re-run.
+Source expansion is now the binding constraint, and it is the next phase.

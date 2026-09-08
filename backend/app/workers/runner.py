@@ -52,6 +52,7 @@ LEASE_SECONDS: dict[str, int] = {
     "org.score_icp": 120,
     "maintenance.reap": 120,
     "maintenance.schedule_refresh": 300,
+    "maintenance.source_intake": 300,
 }
 DEFAULT_LEASE = 600
 HEARTBEAT_INTERVAL = 30.0
@@ -66,6 +67,10 @@ LIVENESS_FILE = Path("/tmp/pra-worker-alive")
 MAINTENANCE_INTERVAL = timedelta(minutes=5)
 REFRESH_SWEEP_INTERVAL = timedelta(hours=1)
 BACKUP_INTERVAL = timedelta(hours=24)
+# How often to top up organization intake. Discovery had been driven by hand --
+# three runs in 7.25 days (D-092) -- which is why the pipeline starved while
+# 557 already-discovered records sat unprocessed.
+INTAKE_SWEEP_INTERVAL = timedelta(hours=2)
 
 
 def _last_backup_at() -> datetime:
@@ -339,6 +344,7 @@ class Worker:
         this concurrently produce one job, not N.
         """
         last_refresh_sweep = datetime.now(timezone.utc) - REFRESH_SWEEP_INTERVAL
+        last_intake_sweep = datetime.now(timezone.utc) - INTAKE_SWEEP_INTERVAL
         # Read from the catalogue rather than starting the clock at zero: a
         # worker restart must not be a reason to take another full backup, and
         # this process gets restarted often during development.
@@ -376,6 +382,13 @@ class Worker:
                             dedup_key=f"maintenance.schedule_refresh:{now:%Y%m%d%H}",
                         )
                         last_refresh_sweep = now
+                    if now - last_intake_sweep >= INTAKE_SWEEP_INTERVAL:
+                        enqueue(
+                            session, "maintenance.source_intake", {},
+                            priority=25.0,
+                            dedup_key=f"maintenance.source_intake:{now:%Y%m%d%H}",
+                        )
+                        last_intake_sweep = now
             except Exception as exc:  # noqa: BLE001
                 log.warning("worker.maintenance_failed", error=str(exc)[:200])
 

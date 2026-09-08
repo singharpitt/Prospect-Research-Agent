@@ -81,34 +81,50 @@ UI at http://localhost:5173 · API docs at http://localhost:8000/docs
 
 None.
 
-## Live state (2026-09-06, measured)
+## Live state (2026-09-08, measured after the execution phase)
 
 | | |
 |---|---:|
-| organizations | 143 (119 qualified) |
-| buyers | 176 |
-| **useful human prospects** | **155** |
-| direct person contacts | 10 |
-| distinct URLs fetched | 430 |
-| live invariants | 28, no violations |
-| tests | **1,499 passing, 0 failing** |
-| commits | 47, pushed through `8a794ca` |
+| organizations | **392** (317 qualified) |
+| buyers | **361** |
+| **useful human prospects** | **331** |
+| **accepted prospects** | **28** |
+| distinct URLs fetched | 1,114 |
+| recorded fetches | 2,386 |
+| actual HTTP requests | 21,218 |
+| **ramp amplification** | **4.12×** (was 42.8×) |
+| requests avoided by cache | 226 |
+| hosts permanently banned | 5 — **zero new across 3 ramps** |
+| live invariants | 28 — 0 critical, 0 high, 1 medium |
+| tests | **1,550 passing, 0 failing** |
+| `dba_directory` backlog | **exhausted, 299/299** |
 
-**The product's unit of output is a useful human prospect**: a real person, a
-credible buyer role, a resolved organization, a verified domain, evidence, and
-at least one working contact route — person-level *or* company-level. Direct
-personal email is one contactability state, not the definition of success
-(D-059).
+**Milestone 1 (10 → 25 accepted): achieved at 28.**
+
+**Intake rate** (`python -m app.cli intake`): 13 → 30 → 100 → **249** organizations
+per active day. `dba_directory` is the top-yielding source at 18 accepted from 98
+productive organizations (0.18/org); `operator_list` scores 1.00/org but is 5
+hand-picked companies, not a repeatable source.
+
+**Checkpoint verified:** 1,550 tests · 28 invariants (0 critical, 0 high) · no
+schema drift · backup restore-verified at 392 orgs / 361 people · API 10–130 ms.
+
+Intake is now continuous: `maintenance.source_intake` sweeps every 2 hours,
+gated on the amplification guard, and walked the last ramp unattended.
 
 ## Acquisition sources measured
 
-| Source | Orgs | Requests | Buyers | Useful | Useful/req | Verdict |
-|---|---:|---:|---:|---:|---:|---|
-| imprint_pilot_de | 20 | 59 | 36 | 35 | **0.593** | best measured |
-| greenhouse | 13 | 41 | 30 | 17 | 0.415 | enterprise-only, wrong ICP |
-| operator_list | 10 | 57 | 20 | 18 | 0.316 | hand-built, not automated |
-| imprint_scale_de | 50 | 138 | 62 | 58 | 0.420 | **filter before scaling** (D-084) |
-| dba_directory | 50 | 121 | 28 | 27 | 0.223 | keep limited |
+**Restated per fetch (D-086).** The figures below were previously computed per
+distinct URL, which counted only successful fetches and inflated every ratio.
+The ranking inverts on the corrected denominator.
+
+| Source | Orgs | Buyers | Useful | Useful/**fetch** | Verdict |
+|---|---:|---:|---:|---:|---|
+| **imprint_scale_de** | 50 | 62 | 58 | **0.5631** | **best measured** — lead widens once corrected |
+| imprint_pilot_de | 20 | 36 | 35 | ~0.55 | same class |
+| greenhouse | 13 | 30 | 17 | — | enterprise-only, wrong ICP, **0 accepted** |
+| dba_directory | 50 | 28 | 27 | — | **capped at 50 of 607 records found** (D-088) |
+| operator_list | 10 | 20 | 18 | **0.0545** | hand-built; falls 1st→4th once corrected |
 
 ## Known defects / limitations
 
@@ -120,7 +136,15 @@ personal email is one contactability state, not the definition of success
 | Industry is 3 of 143 | No company in the corpus uses a schema.org business subtype | Left unknown rather than guessed (D-064) |
 | ICP is 45/100 ATS-dependent | Ranks every prospect-producing company 23–38 and every barren one 70+ | Separate experiment, deliberately not bundled (D-049) |
 | Catch-all domains are not distinguished | Deliberate: no SMTP probing | Stays. Reported as `accept_all`, never `deliverable` |
-| Test suite shares a long-lived database | Interrupted runs leave locks that deadlock the next | D-054 |
+| Test suite shares a long-lived database | Interrupted runs leave locks that deadlock the next; concurrent runs drop `pra_test` underneath each other (`AdminShutdown`) | D-054 |
+| ~~Cursor is positional~~ | **FIXED** — resumes by content mark (D-096) | closed |
+| ~~>2h discover double-enqueue~~ | **FIXED** — explicit outstanding-job check; also fixed `enqueue` return-value misuse (D-097) | closed |
+| **Lifetime amplification remains 19.05×** | Pre-fix requests are permanent in `host_health`; only the windowed figure is actionable | By design, D-094 |
+| **`dba_directory` backlog exhausted** | 299/299. Further organization growth needs a new source | Next phase |
+| ~~Intake throttled in configuration~~ | **FIXED** — cursor + 2-hourly sweep; backlog walked to 299/299 unattended | D-092 |
+| ~~42.8× request amplification~~ | **FIXED** — 4.12× across three ramps. Cache, redirect reuse, truncation guard | D-091 |
+| **5 hosts permanently banned** | kernpunkt.de, personio.de, bitmovin.com, legal.jimdo.com, madebymany.com — each after 5 consecutive 403/429 | D-087 |
+| **Person contact is 10 of 176 buyers (5.7%)** | 120 of 130 emails attach to no person. Title gate is real but binds on a minority — 50 of 68 orgs with stored team pages hold zero non-role emails | D-089 |
 
 ## Technical debt
 
@@ -133,10 +157,14 @@ personal email is one contactability state, not the definition of success
 
 ## Next action
 
-1. **Fix the two attribution defects** the BVDW pilot exposed — prepositional
-   employers, and German page furniture. Both are narrow and both are measured.
-2. **Re-run the BVDW cohort** at zero new requests and compare directly.
-3. Company size: the biggest gap, and the one that changes what gets crawled.
-4. ICP recalibration, as its own experiment.
-5. Evidence archive restore test.
-6. Whole-tree independent review, then the V1 gate.
+`dba_directory` is exhausted at 299/299 and both hardening defects are closed, so
+**organization supply is now the only binding constraint.**
+
+1. **`SOURCE_EXPANSION_PLAN.md`** — pick ONE new source class and pilot it bounded.
+   Imprint/association-class directories measured strongest; every new source ships
+   with negative attribution tests.
+2. Judge it on **accepted prospects / HTTP request**, using real request cost —
+   never distinct-URL or stored-document counts (D-086).
+3. Milestone 2: 28 → 100 accepted, via more organizations × better yield per
+   organization × better contact yield. Not by weakening the data model.
+4. Concurrency last, per-host politeness untouched.

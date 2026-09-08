@@ -27,6 +27,7 @@ Anything the name validator rejects is dropped rather than guessed at.
 from __future__ import annotations
 
 import json
+import html
 import re
 from dataclasses import dataclass
 
@@ -239,8 +240,15 @@ def _clean(text: str | None) -> str:
     A team page whose photo carries the role in its alt text or filename
     produced the title "Chief Design Officer.jpg", which then shipped to the
     operator and into the CSV exactly like that.
+
+    HTML entities are decoded here too. selectolax resolves them in element
+    text, but not in attribute values, so a role read from an ``alt`` or
+    ``title`` attribute shipped literally: "President, Global Supply Chain
+    &amp; Procurement" reached a stored prospect and tripped the
+    a_title_is_not_prose invariant.
     """
-    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    cleaned = html.unescape(text or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     cleaned = _FILE_EXTENSION.sub("", cleaned).strip()
     # Leading separator punctuation belongs to the layout, not the value. A
     # "<strong>Jane Smith</strong>: Chief Executive Officer" card puts the colon

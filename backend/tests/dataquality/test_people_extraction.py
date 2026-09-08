@@ -732,3 +732,32 @@ class TestAbbreviationsSurviveTheSentenceTrim:
             "Chief Technology Officer. The office is in New York", 1
         )[0].strip()
         assert trimmed == "Chief Technology Officer"
+
+
+class TestHtmlEntitiesAreDecoded:
+    """selectolax resolves entities in element text but not in attributes.
+
+    A role read from an ``alt`` or ``title`` attribute shipped literally --
+    "President, Global Supply Chain &amp; Procurement" reached a stored
+    prospect and tripped the a_title_is_not_prose invariant (D-093).
+    """
+
+    def test_ampersand_entity_is_decoded(self):
+        from app.extraction.people import _clean
+
+        assert _clean("Head of Sales &amp; Marketing") == "Head of Sales & Marketing"
+
+    def test_numeric_entity_is_decoded(self):
+        from app.extraction.people import _clean
+
+        assert _clean("Caf&#233; Manager") == "Café Manager"
+
+    def test_decoding_happens_before_whitespace_collapse(self):
+        from app.extraction.people import _clean
+
+        assert _clean("Chief&nbsp;&nbsp;Executive") == "Chief Executive"
+
+    def test_a_plain_title_is_unchanged(self):
+        from app.extraction.people import _clean
+
+        assert _clean("Managing Director") == "Managing Director"

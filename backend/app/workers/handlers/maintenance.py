@@ -108,3 +108,103 @@ def schedule_refresh(session: Session, job: Job) -> dict[str, Any]:
     if scheduled:
         log.info("maintenance.refresh_scheduled", count=scheduled, due=len(due))
     return {"due": len(due), "scheduled": scheduled}
+
+
+@handler("maintenance.source_intake")
+def source_intake(session: Session, job: Job) -> dict[str, Any]:
+    """Keep organization intake flowing (D-092).
+
+    The acquisition audit measured ``source.discover`` running three times in
+    7.25 days, all on one day, while `dba_directory` held 557 unprocessed
+    records behind a ``limit: 50``. Discovery was being driven by hand.
+
+    This sweep enqueues discovery for every enabled source that has a backlog,
+    and refuses to do so while request amplification is above the safe line --
+    scaling intake into an amplifying crawler multiplies network load rather
+    than coverage, which is exactly what the audit forbade.
+    """
+    from app.models.evidence import Source
+    from app.ops.amplification import measure, take_snapshot
+
+    report = measure(session)
+    if not report.is_safe:
+        measured = (
+            report.per_distinct_url if report.window_is_unknown
+            else report.recent_amplification
+        )
+        log.warning(
+            "intake.blocked_by_amplification",
+            amplification=round(measured, 2),
+            window_requests=report.window_requests,
+            window_urls=report.window_urls,
+        )
+        # Snapshot even when blocked, so the next sweep judges the window that
+        # just elapsed rather than re-reading the same stale delta forever.
+        take_snapshot(session)
+        return {
+            "skipped": "amplification above safe limit",
+            "amplification": round(measured, 2),
+        }
+
+    sources = session.execute(
+        select(Source).where(Source.enabled.is_(True))
+    ).scalars().all()
+
+    enqueued = 0
+    for source in sources:
+        config = source.config or {}
+        # A paginated source is one that walks a directory. A hand-fed domain
+        # list has nothing to page through and re-running it would re-confirm
+        # the same companies forever, so it is never swept.
+        if not config.get("directory_url"):
+            continue
+
+        cursor = config.get("cursor")
+        total = config.get("backlog_total")
+        # A source that has never run has neither key. Requiring both meant
+        # automation could not start any source it did not already inherit --
+        # every new directory needed a manual first run, which is exactly the
+        # hand-driven discovery this sweep exists to eliminate. An unknown
+        # cursor means "start at the beginning", not "skip forever".
+        if cursor is not None and total is not None and int(cursor) >= int(total):
+            continue
+        cursor = 0 if cursor is None else int(cursor)
+
+        # Two things the dedup_key cannot do on its own.
+        #
+        # First, the partial unique index covers status='pending' only, so a
+        # discover job that outlives the 2h sweep interval is 'running' and no
+        # longer suppresses anything -- a second sweep would enqueue a
+        # concurrent twin that walks the same window and re-fetches every
+        # member. That is the audit's root cause #1 reappearing one layer up.
+        #
+        # Second, `enqueue` uses ON CONFLICT DO UPDATE, which returns the
+        # *existing* row's id rather than None, so its return value cannot tell
+        # a fresh insert from a deduplicated one.
+        #
+        # An explicit check for an outstanding job answers both.
+        outstanding = session.execute(
+            select(Job.id).where(
+                Job.job_type == "source.discover",
+                Job.payload["source_id"].astext == str(source.id),
+                Job.status.in_(("pending", "running")),
+            ).limit(1)
+        ).scalar_one_or_none()
+        if outstanding is not None:
+            log.debug(
+                "intake.discover_already_outstanding",
+                source=source.key, job_id=str(outstanding),
+            )
+            continue
+
+        enqueue(
+            session, "source.discover", {"source_id": str(source.id)},
+            priority=30.0,
+            dedup_key=f"source.discover:{source.key}:{cursor}",
+        )
+        enqueued += 1
+
+    # Close the window only once the sweep has decided. Everything the next
+    # sweep measures is the work this one authorised.
+    take_snapshot(session)
+    return {"sources_considered": len(sources), "enqueued": enqueued}
