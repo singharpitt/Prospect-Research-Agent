@@ -343,3 +343,15 @@ and `test_a_pending_discover_still_blocks_a_second_sweep`.
 reproduction test asserted on the *count* of enqueued jobs rather than on the
 absence of a duplicate — the sweep had been reporting work it never created.
 Writing the test to measure the outcome rather than the symptom is what found it.
+
+| L-39 | A directory can look server-rendered to an AI fetch tool and be JS-only to plain HTTP (GWA) | source verification with the crawler's own user agent | ✅ recorded, D-100 |
+
+**Source expansion verification.** 1,557 tests passing (was 1,550). The
+selector-driven parser ships with 7 tests, 4 of them negative attribution:
+footer sponsors, the platform vendor, the association's own header link, and a
+member block with no name must all fail to become organizations.
+
+**Two tests guard the refactor itself:** one parses the DBA fixture with no
+selectors and asserts the existing result, and one asserts the new selector set
+does *not* match DBA markup — so the configuration is demonstrably what selects,
+rather than the old hardcoded path still doing the work.

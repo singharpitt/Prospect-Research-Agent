@@ -327,3 +327,50 @@ invisible before:
 
 `dba_directory` is exhausted at 299/299 and correctly yields nothing on re-run.
 Source expansion is now the binding constraint, and it is the next phase.
+
+---
+
+## Source expansion planned — BVDW chosen, 512 verified-new organizations
+
+`SOURCE_EXPANSION_PLAN.md`. Research only; nothing implemented.
+
+**Baseline the new source must beat:** **0.00638 accepted/request**, from the
+2,820 real HTTP requests the three DBA ramps spent. Denominators are
+`host_health` requests, never distinct URLs (D-086).
+
+**Candidates were verified, not assumed.** Each directory and its `robots.txt`
+were fetched with the crawler's own user agent. Five are usable (BVDW, IPA,
+Verband der Agenturen, eco, ASW); seven were ruled out and recorded so they are
+not retried — GWA is JS/AJAX-only, DMA and PRCA return 403 behind Cloudflare,
+techUK is JS-only, DDV disallows ClaudeBot by name, and ADC/CCA/BDÜ list
+individuals rather than companies.
+
+**GWA is the case worth remembering:** it rendered fine under an AI fetch tool
+and returns an Alpine.js shell with no member list to plain HTTP. A source is
+verified only by the fetch the crawler actually makes.
+
+**BVDW chosen** on measurements taken here: HTTP 200, `robots.txt` `Disallow:`
+blank, **562 member domains in raw server-rendered HTML from a single fetch**,
+and **512 not already in the corpus** after diffing all 337 held domains. It is
+also the only candidate already measured — the earlier 50-member pilot is
+`imprint_scale_de` at 2.80 buyers/org and 2.66 useful/org, the densest class we
+have. Every other candidate needs a profile-page hop per member before crawling.
+
+Recorded against it, before the pilot: unfiltered BVDW previously measured 0.42
+useful/request against the high band's 0.77. The source is good; the selection
+was not. The priority score (D-084) is applied for exactly that reason.
+
+**Pilot:** 100 organizations in two ramps of 50, ~1,130 requests, kill criteria
+fixed in advance — below 0.00638 accepted/request, any false attribution, any
+critical invariant, fewer than 50 of 100 qualifying, >5% blocks or any new ban,
+or amplification above 5.0×.
+
+**Adapter generalised (D-099).** `parse_directory` now takes CSS selectors so a
+second association is configuration rather than a forked parser. Default
+selectors are the DBA's, so nothing existing changed — proven by a test that
+parses the DBA fixture with no selectors, and another showing the declared
+selectors genuinely do not match DBA markup. Seven tests including negative
+attribution: sponsors, the platform vendor and the association's own site must
+never become members.
+
+1,557 tests passing.

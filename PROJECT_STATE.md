@@ -96,7 +96,7 @@ None.
 | requests avoided by cache | 226 |
 | hosts permanently banned | 5 — **zero new across 3 ramps** |
 | live invariants | 28 — 0 critical, 0 high, 1 medium |
-| tests | **1,550 passing, 0 failing** |
+| tests | **1,557 passing, 0 failing** |
 | `dba_directory` backlog | **exhausted, 299/299** |
 
 **Milestone 1 (10 → 25 accepted): achieved at 28.**
@@ -140,7 +140,7 @@ The ranking inverts on the corrected denominator.
 | ~~Cursor is positional~~ | **FIXED** — resumes by content mark (D-096) | closed |
 | ~~>2h discover double-enqueue~~ | **FIXED** — explicit outstanding-job check; also fixed `enqueue` return-value misuse (D-097) | closed |
 | **Lifetime amplification remains 19.05×** | Pre-fix requests are permanent in `host_health`; only the windowed figure is actionable | By design, D-094 |
-| **`dba_directory` backlog exhausted** | 299/299. Further organization growth needs a new source | Next phase |
+| **`dba_directory` backlog exhausted** | 299/299. Next source chosen: BVDW, **512 verified-new domains** at one fetch | `SOURCE_EXPANSION_PLAN.md` |
 | ~~Intake throttled in configuration~~ | **FIXED** — cursor + 2-hourly sweep; backlog walked to 299/299 unattended | D-092 |
 | ~~42.8× request amplification~~ | **FIXED** — 4.12× across three ramps. Cache, redirect reuse, truncation guard | D-091 |
 | **5 hosts permanently banned** | kernpunkt.de, personio.de, bitmovin.com, legal.jimdo.com, madebymany.com — each after 5 consecutive 403/429 | D-087 |
@@ -157,14 +157,22 @@ The ranking inverts on the corrected denominator.
 
 ## Next action
 
-`dba_directory` is exhausted at 299/299 and both hardening defects are closed, so
-**organization supply is now the only binding constraint.**
+`SOURCE_EXPANSION_PLAN.md` is written and one source class is chosen. **Nothing
+implemented yet.**
 
-1. **`SOURCE_EXPANSION_PLAN.md`** — pick ONE new source class and pilot it bounded.
-   Imprint/association-class directories measured strongest; every new source ships
-   with negative attribution tests.
-2. Judge it on **accepted prospects / HTTP request**, using real request cost —
-   never distinct-URL or stored-document counts (D-086).
-3. Milestone 2: 28 → 100 accepted, via more organizations × better yield per
-   organization × better contact yield. Not by weakening the data model.
-4. Concurrency last, per-host politeness untouched.
+**Baseline to beat: 0.00638 accepted/request** (2,820 real HTTP requests across
+the DBA ramps).
+
+1. **Configure BVDW** as an `association_directory` source — selector-driven
+   parsing already exists (D-099), so this is configuration plus a selector set.
+2. **Negative attribution tests first**, then verify the parser against captured
+   markup with no network.
+3. **Ramp 1: 50 organizations**, measure, check kill criteria. Ramp 2 only if it
+   passes.
+4. Scale to the remaining ~412 only on a strong pass (≥0.0096 accepted/request),
+   through the existing cursor and 2-hourly sweep.
+5. IPA, eco, Verband der Agenturen and ASW stay documented and unimplemented
+   until BVDW is measured.
+
+Milestone 2 is 28 → 100 accepted, via more organizations × better yield per
+organization × better contact yield — not by weakening the data model.

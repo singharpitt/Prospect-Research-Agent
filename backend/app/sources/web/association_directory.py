@@ -82,13 +82,33 @@ def _text(node) -> str | None:
     return value or None
 
 
-def parse_directory(html: str) -> list[DirectoryEntry]:
+#: Selectors for the DBA's markup, and the default for any directory that does
+#: not declare its own. Every value is a CSS selector; ``member`` is the block
+#: that repeats, and the rest are read inside it.
+DEFAULT_SELECTORS: dict[str, str] = {
+    "member": ".directory-member",
+    "name": ".directory-member-name",
+    "website": "a.directory-member-website",
+    "region": ".directory-member-region",
+}
+
+
+def parse_directory(
+    html: str, selectors: dict[str, str] | None = None
+) -> list[DirectoryEntry]:
     """Read member entries out of an association directory page.
 
     Kept separate from fetching so the parser can be tested against captured
     markup without a network request, and so a markup change fails a test
     rather than silently yielding nothing.
+
+    ``selectors`` lets a second association reuse this adapter by declaring its
+    own markup in configuration rather than by forking the parser. Only the
+    block/name/website/region selectors vary between directories in practice --
+    mailto:, tel: and Google Maps links are conventions, not house style, so
+    they stay hardcoded (D-099).
     """
+    css = {**DEFAULT_SELECTORS, **(selectors or {})}
     from selectolax.parser import HTMLParser
 
     if not html:
@@ -99,8 +119,8 @@ def parse_directory(html: str) -> list[DirectoryEntry]:
         return []
 
     entries: list[DirectoryEntry] = []
-    for block in tree.css(".directory-member"):
-        name = _text(block.css_first(".directory-member-name"))
+    for block in tree.css(css["member"]):
+        name = _text(block.css_first(css["name"]))
         if not name:
             # A block with no name is markup we do not understand. Skipping is
             # correct: inventing a name from the website would fabricate the
@@ -108,7 +128,7 @@ def parse_directory(html: str) -> list[DirectoryEntry]:
             continue
 
         website = None
-        anchor = block.css_first("a.directory-member-website")
+        anchor = block.css_first(css["website"])
         if anchor is not None:
             website = (anchor.attributes.get("href") or "").strip() or None
 
@@ -144,7 +164,7 @@ def parse_directory(html: str) -> list[DirectoryEntry]:
             DirectoryEntry(
                 name=name,
                 website=website,
-                region=_text(block.css_first(".directory-member-region")),
+                region=_text(block.css_first(css["region"])) if css.get("region") else None,
                 email=email,
                 phone=phone,
                 address=address,
@@ -166,6 +186,12 @@ class AssociationDirectoryAdapter(SourceAdapter):
     @property
     def directory_url(self) -> str:
         return str(self.config.get("directory_url") or "")
+
+    @property
+    def selectors(self) -> dict[str, str]:
+        """Per-directory CSS, falling back to the DBA's markup."""
+        declared = self.config.get("selectors")
+        return dict(declared) if isinstance(declared, dict) else {}
 
     @property
     def association_name(self) -> str:
@@ -268,7 +294,7 @@ class AssociationDirectoryAdapter(SourceAdapter):
         document_id = document.id
         html = result.content.decode("utf-8", errors="replace")
 
-        entries = parse_directory(html)
+        entries = parse_directory(html, self.selectors)
         log.info("association_directory.parsed", url=url, entries=len(entries))
 
         self.result.records_seen = len(entries)

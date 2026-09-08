@@ -2176,3 +2176,50 @@ accepted from 98 productive organizations.
 
 A queue depth of zero means "starved" or "keeping up"; only an intake rate
 distinguishes them.
+
+## D-099 — A second directory is configuration, not a second parser
+
+**Decision.** `parse_directory` takes a `selectors` mapping. Only
+block/name/website/region vary between directories; `mailto:`, `tel:` and Google
+Maps links stay hardcoded because those are web conventions, not house style.
+
+**Why.** The parser was written against the DBA's `.directory-member` markup.
+Every additional association would otherwise mean a forked parser, and five
+forked parsers are five places for the same defect to hide. Selectors in
+`Source.config` keep one tested code path.
+
+The default selector set is the DBA's, so adding configurability changed no
+existing behaviour — asserted by a test that parses the DBA fixture with no
+selectors, and by another that shows the declared selectors genuinely do *not*
+match DBA markup, so the configuration is what selects rather than something
+incidental.
+
+## D-100 — BVDW is the next source, on 512 verified-new domains at one fetch
+
+**Decision.** One source class is piloted next: BVDW's member directory. IPA,
+eco, Verband der Agenturen and ASW are documented, ranked and left unimplemented.
+
+**Why.** Verified rather than assumed: fetching `bvdw.org/mitglieder/` with the
+crawler's own user agent returns HTTP 200 and **562 member domains in raw
+server-rendered HTML**, `robots.txt` is `Disallow:` (blank), and diffing against
+all 337 domains already held leaves **512 genuinely new organizations**.
+
+It is the cheapest discovery in the candidate set by a wide margin — one fetch
+for 562 members, where IPA (237), eco (948), Verband der Agenturen (40) and ASW
+(28) each need a profile-page hop per member before crawling begins.
+
+It is also the only candidate whose economics are already measured: the earlier
+50-member pilot is `imprint_scale_de`, at **2.80 buyers/org and 2.66 useful/org**
+— the densest class in the corpus. German sources measure best because §5 TMG
+obliges commercial sites to publish their Geschäftsführer with contact details.
+
+Recorded honestly alongside: BVDW's *unfiltered* membership previously measured
+0.42 useful/request against the high band's 0.77. The source is good; the
+selection was not, which is what the acquisition-priority score (D-084) is for.
+
+**The methodological lesson from the search.** GWA looked server-rendered under
+an AI fetch tool and is in fact an Alpine.js/Solr shell that returns no member
+list to plain HTTP. Four further candidates (DMA, PRCA, techUK, DDV) are
+Cloudflare-gated, 403, JS-only, or disallow ClaudeBot by name. **A candidate is
+verified only by the same fetch the crawler actually makes** — anything else
+measures the tool, not the source.

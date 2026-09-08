@@ -437,3 +437,90 @@ class TestResumeThroughTheRealAdapter:
         with patcher2:
             second = list(adapter2.discover())
         assert second == [], "an exhausted directory must not re-yield members"
+
+
+class TestConfigurableSelectors:
+    """A second association reuses this adapter by declaring its markup, not by
+    forking the parser (D-099).
+
+    Per the standing rule, a new source ships with negative attribution tests:
+    the association's own site, its sponsors and its platform vendor must not
+    become member organizations.
+    """
+
+    @staticmethod
+    def _page(*members):
+        return (
+            "<html><body>"
+            '<header><a href="https://members.example-assoc.org/">Assoc</a></header>'
+            f'<ul class="mlist">{"".join(members)}</ul>'
+            '<footer><a href="https://www.sponsor-corp.com/">Our sponsor</a>'
+            '<a href="https://www.wix.com/">Built with Wix</a></footer>'
+            "</body></html>"
+        )
+
+    @staticmethod
+    def _member(name, site, region="Bavaria"):
+        return (
+            f'<li class="m"><span class="m-name">{name}</span>'
+            f'<span class="m-region">{region}</span>'
+            f'<a class="m-site" href="{site}">Website</a></li>'
+        )
+
+    SELECTORS = {
+        "member": ".m", "name": ".m-name",
+        "website": "a.m-site", "region": ".m-region",
+    }
+
+    def test_a_different_markup_parses_with_declared_selectors(self):
+        html = self._page(
+            self._member("Studio Nord", "https://studio-nord.de"),
+            self._member("Werk Acht", "https://werk-acht.de", region="Hesse"),
+        )
+        entries = parse_directory(html, self.SELECTORS)
+
+        assert [e.name for e in entries] == ["Studio Nord", "Werk Acht"]
+        assert [e.registrable for e in entries] == ["studio-nord.de", "werk-acht.de"]
+        assert entries[1].region == "Hesse"
+
+    def test_the_default_selectors_still_read_the_dba(self):
+        """Adding configurability must not change the existing source."""
+        entries = parse_directory(_page(_member()))
+        assert len(entries) == 1
+        assert entries[0].registrable == "anddave.co.uk"
+
+    def test_declared_selectors_do_not_match_the_dba_markup(self):
+        """The selectors really are what select -- not incidental."""
+        assert parse_directory(_page(_member()), self.SELECTORS) == []
+
+    def test_the_footer_sponsor_never_becomes_a_member(self):
+        entries = parse_directory(
+            self._page(self._member("Studio Nord", "https://studio-nord.de")),
+            self.SELECTORS,
+        )
+        domains = {e.registrable for e in entries}
+        assert "sponsor-corp.com" not in domains
+        assert "wix.com" not in domains
+
+    def test_the_association_header_never_becomes_a_member(self):
+        entries = parse_directory(
+            self._page(self._member("Studio Nord", "https://studio-nord.de")),
+            self.SELECTORS,
+        )
+        assert {e.registrable for e in entries} == {"studio-nord.de"}
+
+    def test_a_block_without_a_name_is_skipped_not_invented(self):
+        html = self._page('<li class="m"><a class="m-site" href="https://x.de">W</a></li>')
+        assert parse_directory(html, self.SELECTORS) == []
+
+    def test_partial_selectors_fall_back_per_key(self):
+        """A directory that differs only in the block selector says only that."""
+        html = (
+            '<html><body><div class="wrap">'
+            '<div class="member-card">'
+            '<span class="directory-member-name">Studio Nord</span>'
+            '<a class="directory-member-website" href="https://studio-nord.de">W</a>'
+            "</div></div></body></html>"
+        )
+        entries = parse_directory(html, {"member": ".member-card"})
+        assert [e.registrable for e in entries] == ["studio-nord.de"]
