@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -534,6 +535,72 @@ def cmd_suppress(args: argparse.Namespace) -> int:
             return 1
 
 
+def cmd_brief(args: argparse.Namespace) -> int:
+    """Inspect and create Briefs from the command line."""
+    from app.core.brief import BriefValidationError, validate_brief_config
+    from app.models.brief import Brief, BriefStatus
+
+    with session_scope() as session:
+        if args.action == "list":
+            briefs = session.execute(
+                select(Brief).order_by(Brief.created_at.desc())
+            ).scalars().all()
+            if not briefs:
+                print("no briefs")
+                return 0
+            for b in briefs:
+                geo = b.geography.get("country", "?")
+                print(
+                    f"{str(b.id)[:8]}  {b.status:<7} {b.name}  "
+                    f"[{geo}] fields={','.join(b.wanted_fields)}"
+                )
+            print(f"\n{len(briefs)} brief(s)")
+            return 0
+
+        if args.action == "show":
+            brief = session.get(Brief, uuid.UUID(args.id))
+            if brief is None:
+                print("no such brief", file=sys.stderr)
+                return 1
+            print(json.dumps({
+                "id": str(brief.id), "name": brief.name, "status": str(brief.status),
+                "geography": brief.geography, "target_roles": brief.target_roles,
+                "company_filters": brief.company_filters,
+                "wanted_fields": brief.wanted_fields,
+                "field_strictness": brief.field_strictness,
+                "company_limit": brief.company_limit,
+                "budget_cap": float(brief.budget_cap),
+                "icp_profile_key": brief.icp_profile_key,
+                "size_is_hard_gate": brief.size_is_hard_gate,
+            }, indent=2))
+            return 0
+
+        # add
+        try:
+            cfg = validate_brief_config(
+                geography={
+                    "country": args.country,
+                    "regions": args.regions or ["all"],
+                    "cities": args.cities or ["all"],
+                },
+                target_roles=args.roles or [],
+                wanted_fields=args.fields,
+                company_limit=args.limit,
+                budget_cap=args.budget,
+            )
+        except BriefValidationError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+        brief = Brief(name=args.name, status=BriefStatus.DRAFT)
+        for key, value in cfg.items():
+            setattr(brief, key, value)
+        session.add(brief)
+        session.flush()
+        print(f"created brief {brief.id} ({brief.name})")
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
@@ -632,6 +699,26 @@ def main(argv: list[str] | None = None) -> int:
     )
     suppress.add_argument("--reason", help="why this is suppressed")
     suppress.set_defaults(func=cmd_suppress)
+
+    brief = sub.add_parser("brief", help="inspect and create Briefs")
+    brief_sub = brief.add_subparsers(dest="action", required=True)
+    brief_sub.add_parser("list", help="list all briefs")
+    brief_show = brief_sub.add_parser("show", help="print one brief as JSON")
+    brief_show.add_argument("id", help="brief UUID")
+    brief_add = brief_sub.add_parser("add", help="create a brief")
+    brief_add.add_argument("name", help="a label for the brief")
+    brief_add.add_argument("--country", required=True, help="ISO alpha-2, e.g. IN")
+    brief_add.add_argument("--regions", nargs="*", help="states/regions, or omit for all")
+    brief_add.add_argument("--cities", nargs="*", help="cities, or omit for all")
+    brief_add.add_argument("--roles", nargs="*", help="target titles/functions")
+    brief_add.add_argument(
+        "--fields", nargs="+", required=True,
+        help="wanted fields: company_email phone linkedin_url socials "
+             "person_email address booking_url",
+    )
+    brief_add.add_argument("--limit", type=int, default=50, help="company limit")
+    brief_add.add_argument("--budget", type=float, default=0, help="spend cap (0 = free only)")
+    brief.set_defaults(func=cmd_brief)
 
     args = parser.parse_args(argv)
     return args.func(args)

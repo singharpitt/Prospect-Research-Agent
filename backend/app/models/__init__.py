@@ -39,6 +39,14 @@ from app.models.organization import (  # noqa: F401
     OrganizationName,
     OrganizationRelationship,
 )
+from app.models.brief import (  # noqa: F401
+    Brief,
+    BriefRun,
+    BriefRunStatus,
+    BriefStatus,
+    FieldStrictness,
+    WantedField,
+)
 from app.models.prospect import Prospect  # noqa: F401
 from app.models.person import (  # noqa: F401
     DomainEmailProfile,
@@ -57,4 +65,6 @@ __all__ = [
     "Source", "SourceTrustHistory", "RawDocument", "Evidence", "Signal", "Technology",
     "Job", "HostHealth", "MergeDecision", "SystemMetric", "BackupRecord",
     "Prospect", "ProspectStatus", "ContactAcquisition",
+    "Brief", "BriefRun", "BriefStatus", "BriefRunStatus",
+    "WantedField", "FieldStrictness",
 ]
