@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -132,9 +133,18 @@ def source_intake(session: Session, job: Job) -> dict[str, Any]:
             report.per_distinct_url if report.window_is_unknown
             else report.recent_amplification
         )
+        # `recent_amplification` is float('inf') when the window spent requests
+        # and gained no new URL -- the worst case, not an error. PostgreSQL's
+        # JSON type rejects the token "Infinity", so an unguarded inf here
+        # killed the job as a DataError and the whole intake sweep stopped for
+        # months. The infinity is reported as a flag, not a number, so the
+        # finding survives the round-trip (D-092 follow-up).
+        measured_finite = math.isfinite(measured)
+        amplification = round(measured, 2) if measured_finite else None
         log.warning(
             "intake.blocked_by_amplification",
-            amplification=round(measured, 2),
+            amplification=amplification,
+            amplification_infinite=not measured_finite,
             window_requests=report.window_requests,
             window_urls=report.window_urls,
         )
@@ -143,7 +153,8 @@ def source_intake(session: Session, job: Job) -> dict[str, Any]:
         take_snapshot(session)
         return {
             "skipped": "amplification above safe limit",
-            "amplification": round(measured, 2),
+            "amplification": amplification,
+            "amplification_infinite": not measured_finite,
         }
 
     sources = session.execute(

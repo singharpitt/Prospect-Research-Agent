@@ -21,7 +21,7 @@
 | Datastore | PostgreSQL 17, single instance (D-003) |
 | Queue | Postgres `SKIP LOCKED` (D-004) |
 | Runtime | Docker Compose — db **5434**, api **8000**, ui **5173** |
-| ICP | Global (US, GB, FR, AU, CH, CA…), **≤200 employees** (D-011) |
+| ICP | Global (US, GB, FR, AU, CH, CA…); size is a buyer strategy, not a gate (D-019, superseding D-011) |
 | Primary discovery | ATS/career boards (D-005) |
 | Buyer source | The company's own website (spec §24/§25) |
 
@@ -50,7 +50,7 @@ UI at http://localhost:5173 · API docs at http://localhost:8000/docs
 - [x] Source adapter framework; Greenhouse ATS adapter (verified live)
 - [x] Domain inference from posting content, verification, name corroboration
 - [x] Conservative entity resolution with vetoes and reversible merges
-- [x] ICP scoring with the 200-employee ceiling
+- [x] ICP scoring (size selects a buyer strategy, not a gate — D-019)
 - [x] Worker runner, pipeline handlers, REST API, CSV export
 - [x] Operator UI — prospects table, evidence detail, sources, crawl health, data quality
 

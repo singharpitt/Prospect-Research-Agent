@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import socket
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import httpx
@@ -27,6 +28,18 @@ pytestmark = pytest.mark.integration
 
 BOARD = {"name": "Northwind Analytics", "content": "<p>We build data tooling.</p>"}
 
+
+def _days_ago(days: int) -> str:
+    """A Greenhouse-shaped ``updated_at`` relative to today.
+
+    The posting dates must stay inside ``greenhouse.SIGNAL_FRESHNESS`` (90 days)
+    or the adapter drops the hiring signal and the ``Signal`` assertion below
+    fails. Hard-coded 2026-08 dates made this test expire silently once the
+    wall-clock crossed that window, so the dates are computed instead.
+    """
+    moment = datetime.now(timezone.utc) - timedelta(days=days)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S-04:00")
+
 JOBS = {
     "jobs": [
         {
@@ -35,7 +48,7 @@ JOBS = {
             "location": {"name": "London, United Kingdom"},
             "offices": [{"name": "London, United Kingdom"}],
             "departments": [{"name": "Sales"}],
-            "updated_at": "2026-08-20T10:00:00-04:00",
+            "updated_at": _days_ago(5),
             "content": (
                 "<p>Northwind Analytics is hiring. See our privacy notice at "
                 "https://www.northwind-analytics.com/legal/privacy and our "
@@ -49,7 +62,7 @@ JOBS = {
             "location": {"name": "London, United Kingdom"},
             "offices": [{"name": "London, United Kingdom"}],
             "departments": [{"name": "Marketing"}],
-            "updated_at": "2026-08-25T10:00:00-04:00",
+            "updated_at": _days_ago(10),
             "content": (
                 "<p>Join us. Privacy: https://www.northwind-analytics.com/legal/privacy "
                 "Apply at https://boards.greenhouse.io/northwind</p>"
@@ -61,7 +74,7 @@ JOBS = {
             "location": {"name": "Manchester, United Kingdom"},
             "offices": [{"name": "Manchester, United Kingdom"}],
             "departments": [{"name": "Engineering"}],
-            "updated_at": "2026-08-26T10:00:00-04:00",
+            "updated_at": _days_ago(15),
             "content": "<p>See https://www.northwind-analytics.com/careers</p>",
         },
     ],

@@ -124,9 +124,12 @@ Prefix each with `docker compose run --rm api`.
 ### Configuring the ICP
 
 `app/core/icp.py` holds the default profile: allowed countries and their
-weights, the **200-employee ceiling**, exclusion patterns, and the weightings
-that rank whatever passes. Override it with a JSON file at `/app/icp/profiles.json`
-without touching code.
+weights, exclusion patterns, and the weightings that rank whatever passes.
+Company size is **not** a gate by default — it selects a buyer strategy, not
+whether an organization is in scope (D-019 superseded the earlier 200-employee
+ceiling, D-011). Set `max_employee_count` in a profile only to exclude large
+organizations outright. Override the profile with a JSON file at
+`/app/icp/profiles.json` without touching code.
 
 Every score records its own reasoning, visible in the UI under *Why this score*.
 

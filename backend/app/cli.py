@@ -492,6 +492,48 @@ def cmd_restore_check(args: argparse.Namespace) -> int:
         return 0 if ok else 1
 
 
+def cmd_suppress(args: argparse.Namespace) -> int:
+    """Manage the do-not-contact list from the command line."""
+    from app.core.suppression import (
+        SuppressionError,
+        add_suppression,
+        list_suppressions,
+        remove_suppression,
+    )
+
+    with session_scope() as session:
+        if args.action == "list":
+            rows = list_suppressions(session, args.type)
+            if not rows:
+                print("no suppressions")
+                return 0
+            for row in rows:
+                reason = f"  ({row.reason})" if row.reason else ""
+                print(f"{row.entry_type:<13} {row.value_normalized}{reason}")
+            print(f"\n{len(rows)} suppression(s)")
+            return 0
+
+        if not args.type or not args.value:
+            print("add/remove need --type and a value", file=sys.stderr)
+            return 1
+
+        try:
+            if args.action == "add":
+                entry = add_suppression(
+                    session, args.type, args.value,
+                    reason=args.reason, created_by="cli",
+                )
+                print(f"suppressed {entry.entry_type}: {entry.value_normalized}")
+                return 0
+            # remove
+            removed = remove_suppression(session, args.type, args.value)
+            print("removed" if removed else "no matching suppression")
+            return 0 if removed else 1
+        except SuppressionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
@@ -574,6 +616,22 @@ def main(argv: list[str] | None = None) -> int:
         "restore-check", help="prove the latest database backup restores"
     )
     restore.set_defaults(func=cmd_restore_check)
+
+    suppress = sub.add_parser(
+        "suppress", help="manage the do-not-contact list"
+    )
+    suppress.add_argument(
+        "action", choices=["add", "remove", "list"], help="what to do"
+    )
+    suppress.add_argument(
+        "value", nargs="?", help="address, domain, organization UUID or person name"
+    )
+    suppress.add_argument(
+        "--type", choices=["email", "domain", "organization", "person"],
+        help="entry type (required for add/remove; optional filter for list)",
+    )
+    suppress.add_argument("--reason", help="why this is suppressed")
+    suppress.set_defaults(func=cmd_suppress)
 
     args = parser.parse_args(argv)
     return args.func(args)
