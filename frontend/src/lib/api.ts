@@ -21,6 +21,9 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
+    // Send the session cookie on every request so a logged-in browser is
+    // authenticated without the UI holding the token.
+    credentials: "same-origin",
     headers: { Accept: "application/json", ...(init?.headers ?? {}) },
   });
 
@@ -40,9 +43,20 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+function withBody(method: string, body?: unknown): RequestInit {
+  if (body === undefined) return { method };
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
 export const api = {
   get: <T,>(path: string) => request<T>(path),
-  post: <T,>(path: string) => request<T>(path, { method: "POST" }),
+  post: <T,>(path: string, body?: unknown) => request<T>(path, withBody("POST", body)),
+  patch: <T,>(path: string, body?: unknown) => request<T>(path, withBody("PATCH", body)),
+  del: <T,>(path: string) => request<T>(path, withBody("DELETE")),
 };
 
 // --- Types (mirroring app/api/schemas.py) ---------------------------------
@@ -445,4 +459,72 @@ export interface MergeReviewOut {
   rules_matched: { rules?: Record<string, number>; vetoes?: string[] } | null;
   notes: string | null;
   decided_at: string;
+}
+
+// --- Briefs (v2 control surface) ------------------------------------------
+
+export type WantedField =
+  | "company_email" | "phone" | "linkedin_url" | "socials"
+  | "person_email" | "address" | "booking_url";
+
+export const WANTED_FIELDS: WantedField[] = [
+  "company_email", "phone", "linkedin_url", "socials",
+  "person_email", "address", "booking_url",
+];
+
+export type FieldStrictness = "keep_blank" | "reject_if_missing";
+export type BriefStatus = "draft" | "active" | "paused" | "done";
+
+export interface BriefGeography {
+  country: string;
+  regions: string[];
+  cities: string[];
+}
+
+export interface Brief {
+  id: string;
+  name: string;
+  status: BriefStatus;
+  geography: BriefGeography;
+  target_roles: string[];
+  company_filters: { keywords: string[]; name_excludes: string[]; size_band: string | null };
+  wanted_fields: WantedField[];
+  field_strictness: Record<string, FieldStrictness>;
+  company_limit: number;
+  budget_cap: number;
+  icp_profile_key: string | null;
+  size_is_hard_gate: boolean;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BriefRun {
+  id: string;
+  status: string;
+  started_at: string | null;
+  finished_at: string | null;
+  counters: Record<string, number> | null;
+  budget_spent: number;
+  last_error: string | null;
+  created_at: string;
+}
+
+// --- ICP profiles ---------------------------------------------------------
+
+export interface IcpProfile {
+  id: string;
+  key: string;
+  name: string;
+  definition: Record<string, unknown>;
+  is_default: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+// --- Auth ------------------------------------------------------------------
+
+export interface AuthStatus {
+  login_enabled: boolean;
+  authenticated: boolean;
 }

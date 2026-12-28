@@ -17,13 +17,23 @@ import react from "@vitejs/plugin-react";
 const apiTarget = process.env.API_TARGET ?? "http://api:8000";
 const apiToken = process.env.API_TOKEN ?? "";
 
+// When a login is configured, the browser authenticates with its own session
+// cookie and the proxy must NOT inject the token — otherwise every request
+// would be authenticated regardless of whether anyone logged in, and the login
+// screen would protect nothing. With no login configured, the proxy injects
+// the token as before (fine behind a private network). The cookie is forwarded
+// either way by http-proxy's defaults.
+const loginEnabled = Boolean(process.env.OPERATOR_PASSWORD);
+
 function authenticatedProxy(): ProxyOptions {
   return {
     target: apiTarget,
     changeOrigin: true,
     configure: (proxy) => {
       proxy.on("proxyReq", (proxyReq) => {
-        if (apiToken) proxyReq.setHeader("Authorization", `Bearer ${apiToken}`);
+        if (apiToken && !loginEnabled) {
+          proxyReq.setHeader("Authorization", `Bearer ${apiToken}`);
+        }
       });
     },
   };

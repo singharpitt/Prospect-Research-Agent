@@ -613,3 +613,129 @@ table.data tbody tr.clickable { cursor: pointer; }
 .coverage-row .cov-pct { text-align: right; font-variant-numeric: tabular-nums; }
 .coverage-split { display: flex; gap: 14px; margin-bottom: 12px; }
 .coverage-split .stat { flex: 1; }
+
+/* ===========================================================================
+   v2 components — Overview, Briefs, ICP editor, login, shared cards & forms
+   Built on the existing tokens so light/dark and density carry through.
+   =========================================================================== */
+
+.app-boot {
+  display: flex; align-items: center; justify-content: center;
+  height: 100vh; color: var(--text-muted); font-size: var(--fs-base);
+}
+
+/* --- Buttons (extends the base button rules) --- */
+.btn { height: var(--control-h); padding: 0 12px; border-radius: var(--radius); }
+.btn.danger { color: var(--bad); border-color: var(--border-strong); }
+.btn.danger:hover:not(:disabled) { background: var(--bad-bg); border-color: var(--bad); }
+.btn.logout { margin-left: 8px; }
+
+/* --- Cards & layout --- */
+.card {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+}
+.card-title {
+  font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.04em;
+  color: var(--text-muted); margin-bottom: 14px; font-weight: 600;
+}
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+
+.stat-row {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 8px;
+}
+@media (max-width: 900px) { .stat-row { grid-template-columns: repeat(2, 1fr); } }
+
+/* --- Funnel --- */
+.funnel-row { margin-bottom: 14px; }
+.funnel-row:last-child { margin-bottom: 0; }
+.funnel-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 5px; }
+.funnel-label { font-size: var(--fs-base); color: var(--text); }
+.funnel-val { font-size: var(--fs-base); font-weight: 600; font-variant-numeric: tabular-nums; }
+.funnel-pct { color: var(--text-faint); font-weight: 400; margin-left: 8px; font-size: var(--fs-small); }
+.funnel-track { height: 10px; background: var(--bg-sunken); border-radius: 5px; overflow: hidden; }
+.funnel-fill { display: block; height: 100%; border-radius: 5px; background: var(--accent); min-width: 2px; }
+.funnel-fill.ok { background: var(--ok); }
+.funnel-note { font-size: var(--fs-small); color: var(--text-muted); margin-top: 3px; }
+
+/* --- Yield table --- */
+.yield-table { width: 100%; border-collapse: collapse; font-size: var(--fs-base); }
+.yield-table th {
+  text-align: left; font-size: var(--fs-label); text-transform: uppercase;
+  color: var(--text-muted); font-weight: 600; padding: 0 10px 8px; border-bottom: 1px solid var(--border);
+}
+.yield-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.yield-table tr:last-child td { border-bottom: 0; }
+.yield-table .num { text-align: right; }
+.yield-bar { display: block; height: 8px; background: var(--bg-sunken); border-radius: 4px; overflow: hidden; min-width: 80px; }
+.yield-bar i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+
+/* --- Activity --- */
+.activity-row { display: flex; justify-content: space-between; padding: 7px 0; font-size: var(--fs-base); border-bottom: 1px solid var(--border); }
+.activity-row:last-child { border-bottom: 0; }
+.activity-row .num { font-variant-numeric: tabular-nums; font-weight: 600; }
+.activity-row.bad .num { color: var(--bad); }
+.activity-row.warn .num { color: var(--warn); }
+.activity-row.subtle { color: var(--text-muted); font-size: var(--fs-small); }
+.activity-sep { height: 1px; background: var(--border-strong); margin: 8px 0; }
+
+/* --- Coverage lines --- */
+.cov-sub { font-size: var(--fs-small); color: var(--text-muted); margin-bottom: 12px; }
+.cov-line { display: grid; grid-template-columns: 160px 1fr 44px; align-items: center; gap: 10px; margin-bottom: 7px; }
+.cov-line .cov-field { font-size: var(--fs-small); color: var(--text); text-transform: capitalize; }
+.cov-track { height: 8px; background: var(--bg-sunken); border-radius: 4px; overflow: hidden; }
+.cov-track i { display: block; height: 100%; background: var(--accent); border-radius: 4px; }
+.cov-num { text-align: right; font-size: var(--fs-small); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+
+/* --- Briefs / ICP two-pane layout --- */
+.briefs-page { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 860px) { .briefs-page { grid-template-columns: 1fr; } }
+.briefs-list { display: flex; flex-direction: column; gap: 6px; }
+.list-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; font-weight: 600; }
+.brief-item {
+  text-align: left; width: 100%; padding: 10px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); background: var(--bg-raised); cursor: pointer;
+}
+.brief-item:hover { background: var(--bg-hover); }
+.brief-item.active { border-color: var(--accent); background: var(--accent-bg); }
+.brief-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.brief-item-name { font-weight: 600; }
+.brief-item-sub { font-size: var(--fs-small); color: var(--text-muted); margin-top: 3px; }
+
+.brief-editor { background: var(--bg-raised); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
+.editor-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.editor-head h2 { font-size: var(--fs-title); margin: 0; }
+.editor-actions { display: flex; gap: 8px; }
+
+/* --- Forms --- */
+.field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 14px; flex: 1; }
+.field label { font-size: var(--fs-small); color: var(--text-muted); font-weight: 500; }
+.field input, .field select, .field textarea, .login-input {
+  height: var(--control-h); padding: 0 10px; border: 1px solid var(--border-strong);
+  border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; font-size: var(--fs-base);
+}
+.field textarea { height: auto; padding: 8px 10px; resize: vertical; }
+.field input:focus, .field select:focus, .field textarea:focus, .login-input:focus {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-bg);
+}
+.field-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.field-group { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; }
+.field-group legend { font-size: var(--fs-small); color: var(--text-muted); font-weight: 600; padding: 0 6px; }
+.checks { display: flex; flex-wrap: wrap; gap: 10px 18px; }
+.check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-base); text-transform: capitalize; cursor: pointer; }
+.check input { width: 16px; height: 16px; }
+.check-field { justify-content: flex-end; }
+.hint { font-size: var(--fs-small); color: var(--text-faint); margin: 6px 0 0; }
+
+/* --- Login --- */
+.login-screen { display: flex; align-items: center; justify-content: center; min-height: 100vh; background: var(--bg-sunken); padding: 20px; }
+.login-card { width: 320px; background: var(--bg-raised); border: 1px solid var(--border); border-radius: 8px; padding: 28px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; }
+.login-brand { font-size: 18px; font-weight: 700; }
+.login-sub { color: var(--text-muted); font-size: var(--fs-small); margin: 4px 0 18px; }
+.login-label { font-size: var(--fs-small); color: var(--text-muted); font-weight: 500; margin-bottom: 4px; }
+.login-input { width: 100%; }
+.login-error { color: var(--bad); font-size: var(--fs-small); margin-top: 10px; }
+.login-btn { margin-top: 16px; width: 100%; height: 36px; }

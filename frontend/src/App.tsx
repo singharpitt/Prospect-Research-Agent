@@ -4,7 +4,11 @@ import { useEffect, useState } from "react";
 
 import { api, type DashboardStats } from "./lib/api";
 import { num } from "./lib/format";
-import Dashboard from "./pages/Dashboard";
+import { useAuth } from "./lib/auth";
+import Overview from "./pages/Overview";
+import Briefs from "./pages/Briefs";
+import Icp from "./pages/Icp";
+import Login from "./pages/Login";
 import Prospects from "./pages/Prospects";
 import Organizations from "./pages/Organizations";
 import ProspectDetail from "./pages/ProspectDetail";
@@ -16,8 +20,11 @@ import ContactQueue from "./pages/ContactQueue";
 
 const TITLES: Record<string, string> = {
   "/": "Overview",
+  "/briefs": "Briefs",
   "/prospects": "Prospects",
-  "/organizations": "Organizations",
+  "/organizations": "Companies",
+  "/contact-queue": "Contact queue",
+  "/icp": "ICP profiles",
   "/sources": "Sources",
   "/crawl": "Crawl health",
   "/quality": "Data quality",
@@ -89,6 +96,7 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(false);
   const [density, setDensity] = useDensity();
   const [theme, setTheme] = useTheme();
+  const { loading: authLoading, loginEnabled, authenticated, logout } = useAuth();
 
   // Close the mobile drawer on navigation; leaving it open over the new page
   // is the classic small-screen annoyance.
@@ -108,10 +116,13 @@ export default function App() {
   const title =
     TITLES[location.pathname] ??
     (location.pathname.startsWith("/organizations")
-      ? "Organization"
+      ? "Company"
       : location.pathname.startsWith("/prospects")
         ? "Prospect"
         : "");
+
+  if (authLoading) return <div className="app-boot">Loading…</div>;
+  if (loginEnabled && !authenticated) return <Login />;
 
   return (
     <div className="app">
@@ -128,12 +139,13 @@ export default function App() {
           <NavLink to="/" end>
             Overview
           </NavLink>
+          <NavLink to="/briefs">Briefs</NavLink>
           <NavLink to="/prospects">
             Prospects
             <span className="count">{num(stats.data?.prospects_accepted ?? 0)}</span>
           </NavLink>
           <NavLink to="/organizations">
-            Organizations
+            Companies
             <span className="count">{num(stats.data?.organizations_qualified)}</span>
           </NavLink>
 
@@ -143,6 +155,9 @@ export default function App() {
               {num((stats.data?.buyers_total ?? 0) - (stats.data?.usable_contacts ?? 0))}
             </span>
           </NavLink>
+
+          <div className="nav-label">Configure</div>
+          <NavLink to="/icp">ICP profiles</NavLink>
 
           <div className="nav-label">Operations</div>
           <NavLink to="/sources">Sources</NavLink>
@@ -217,12 +232,20 @@ export default function App() {
                 Auto
               </button>
             </div>
+
+            {loginEnabled ? (
+              <button className="btn logout" onClick={() => void logout()} title="Sign out">
+                Sign out
+              </button>
+            ) : null}
           </div>
         </header>
 
         <div className="content">
           <Routes>
-            <Route path="/" element={<Dashboard />} />
+            <Route path="/" element={<Overview />} />
+            <Route path="/briefs" element={<Briefs />} />
+            <Route path="/icp" element={<Icp />} />
             <Route path="/prospects" element={<Prospects />} />
             <Route path="/organizations" element={<Organizations />} />
             <Route path="/prospects/:id" element={<ProspectDetail />} />

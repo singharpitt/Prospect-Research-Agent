@@ -143,6 +143,9 @@ services:
       # The dev server attaches this to proxied requests, so the token stays
       # server-side and never reaches the browser.
       API_TOKEN: ${API_TOKEN}
+      # When set, the proxy stops injecting the token and the browser must log
+      # in; the login screen then actually gates access (see vite.config.ts).
+      OPERATOR_PASSWORD: ${OPERATOR_PASSWORD:-}
     deploy:
       resources:
         limits:
