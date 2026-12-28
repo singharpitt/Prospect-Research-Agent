@@ -44,6 +44,20 @@ class Settings(BaseSettings):
     allow_unauthenticated: bool = False
     cors_origins: str = "http://localhost:5173"
 
+    # --- Operator login (single user) ---
+    #: When set, the UI gets a password login that issues a signed session
+    #: cookie; the API then accepts either that cookie or the bearer token.
+    #: Empty means no login screen (the token is the only credential), which is
+    #: the current behaviour and fine behind a private network.
+    operator_password: str = ""
+    #: Signs the session cookie. Falls back to the API token so a deployment
+    #: that sets only OPERATOR_PASSWORD still gets a per-instance signing key.
+    session_secret: str = ""
+    #: Session lifetime in seconds (default 7 days).
+    session_max_age: int = 7 * 24 * 3600
+    #: Send the session cookie only over HTTPS. Leave false for local http.
+    session_cookie_secure: bool = False
+
     # --- Acquisition / crawl safety ---
     crawl_user_agent: str = (
         "ProspectResearchAgent/0.1 "
@@ -82,6 +96,20 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def login_enabled(self) -> bool:
+        return bool(self.operator_password)
+
+    @property
+    def session_signing_key(self) -> str:
+        """The secret used to sign session cookies.
+
+        Prefers SESSION_SECRET; falls back to the API token so a deployment
+        that sets only OPERATOR_PASSWORD still signs with a per-instance key
+        rather than a constant.
+        """
+        return self.session_secret or self.api_token
 
     def require_secrets(self) -> None:
         """Fail fast if a secret was left at its empty default.

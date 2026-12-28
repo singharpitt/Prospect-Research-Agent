@@ -26,6 +26,18 @@ def require_token(
     endpoints are protected too: the whole point of this database is the
     contact data in it.
     """
+    # A valid login session is an accepted credential in its own right, so the
+    # browser does not have to hold the API token once the operator has logged
+    # in. Checked first because it is the common path for a UI request.
+    if settings.login_enabled:
+        from app.api.session import COOKIE_NAME, session_is_valid
+
+        cookie = request.cookies.get(COOKIE_NAME)
+        if session_is_valid(
+            settings.session_signing_key, cookie, max_age=settings.session_max_age
+        ):
+            return "operator"
+
     if not settings.api_token:
         if settings.allow_unauthenticated:
             # An explicit, greppable opt-in. Nothing else grants access.
@@ -42,7 +54,7 @@ def require_token(
     if credentials is None or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="missing bearer token",
+            detail="missing credential: log in or present the bearer token",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
