@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.acquisition.http import FetchError, fetch
+from app.config import get_settings
 from app.core import evidence as ev
 from app.core.contact_strategies import (
     STRATEGY_VERSION,
@@ -86,10 +87,22 @@ def acquire_contact(session: Session, job: Job) -> dict[str, Any]:
 
     summary: dict[str, Any] = {
         "people": len(people), "stored": 0, "already_reachable": 0,
-        "by_strategy": {}, "requests": 0,
+        "by_strategy": {}, "requests": 0, "linkedin_search_enqueued": 0,
     }
 
+    linkedin_search = get_settings().linkedin_search_enabled
+
     for person in people:
+        # Opt-in: if a buyer still has no LinkedIn URL from their page, queue a
+        # search for it. A strict no-op unless the operator turned the feature
+        # on and configured a search backend.
+        if linkedin_search and not person.linkedin_url:
+            if enqueue(
+                session, "person.find_linkedin", {"person_id": str(person.id)},
+                priority=40.0, dedup_key=f"person.find_linkedin:{person.id}",
+            ) is not None:
+                summary["linkedin_search_enqueued"] += 1
+
         if _already_reachable(session, person):
             summary["already_reachable"] += 1
             continue

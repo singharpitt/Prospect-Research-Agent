@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     # Hard ceiling on queries one brief run may issue, independent of budget,
     # so a misconfigured brief cannot fan out without bound.
     search_max_queries_per_run: int = 40
+    # Opt-in: when true (and a search backend is configured), the pipeline will
+    # try to find a buyer's LinkedIn *profile URL* via web search when the
+    # company site did not yield one. Off by default so nothing changes and no
+    # search spend happens unless the operator asks for it. LinkedIn itself is
+    # never fetched — only the URL is read from search results.
+    linkedin_search_enabled: bool = False
 
     @field_validator("log_level")
     @classmethod

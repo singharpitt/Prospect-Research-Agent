@@ -8,11 +8,12 @@ from app.workers.handlers import (  # noqa: F401
     domains,
     emails,
     maintenance,
+    person_linkedin,
     prospects,
     scoring,
 )
 
 __all__ = [
     "brief_run", "buyers", "contacts", "discovery", "domains", "emails",
-    "maintenance", "prospects", "scoring",
+    "maintenance", "person_linkedin", "prospects", "scoring",
 ]
