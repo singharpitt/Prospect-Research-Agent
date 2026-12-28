@@ -81,6 +81,20 @@ class Settings(BaseSettings):
     # --- Optional free provider keys (never required) ---
     companies_house_api_key: str = ""
 
+    # --- Brief discovery: web search --------------------------------------
+    # The search backend is pluggable and defaults to none, so the ₹0 default
+    # costs nothing and simply discovers nothing until a backend is configured.
+    # Set search_provider="brave" and search_api_key to use a free-tier key.
+    search_provider: str = ""
+    search_api_key: str = ""
+    # Cost charged to a brief's budget per search query. Left at 0 so a key on
+    # a free tier is treated as free; raise it to make the budget cap bite.
+    search_cost_per_query: float = 0.0
+    search_max_results: int = 10
+    # Hard ceiling on queries one brief run may issue, independent of budget,
+    # so a misconfigured brief cannot fan out without bound.
+    search_max_queries_per_run: int = 40
+
     @field_validator("log_level")
     @classmethod
     def _upper(cls, v: str) -> str:

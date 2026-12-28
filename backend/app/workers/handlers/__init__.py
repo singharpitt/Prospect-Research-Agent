@@ -1,6 +1,7 @@
 """Importing this package registers every job handler."""
 
 from app.workers.handlers import (  # noqa: F401
+    brief_run,
     buyers,
     contacts,
     discovery,
@@ -12,6 +13,6 @@ from app.workers.handlers import (  # noqa: F401
 )
 
 __all__ = [
-    "buyers", "contacts", "discovery", "domains", "emails", "maintenance",
-    "prospects", "scoring",
+    "brief_run", "buyers", "contacts", "discovery", "domains", "emails",
+    "maintenance", "prospects", "scoring",
 ]

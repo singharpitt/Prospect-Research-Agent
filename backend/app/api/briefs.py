@@ -22,7 +22,8 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_token
 from app.core.brief import BriefValidationError, validate_brief_config
 from app.db import get_db
-from app.models.brief import Brief, BriefRun, BriefStatus
+from app.jobq import enqueue
+from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
 
 router = APIRouter(prefix="/api", tags=["briefs"], dependencies=[Depends(require_token)])
 
@@ -229,12 +230,29 @@ def list_runs(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> list[BriefR
     ]
 
 
-@router.post("/briefs/{brief_id}/run")
-def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
-    _get_or_404(db, brief_id)
-    # Execution lands in Phase 2 (the brief.run job and the web_search adapter).
-    # Until then this is an explicit 501 rather than a fabricated run, so the UI
-    # can wire the button without the row lying about what happened.
-    raise HTTPException(
-        501, "brief execution is not implemented yet (arrives in Phase 2)"
+@router.post("/briefs/{brief_id}/run", response_model=BriefRunOut, status_code=202)
+def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut:
+    """Start a run: create a BriefRun and enqueue the brief.run job.
+
+    The job does the work asynchronously (search, then the ordinary pipeline),
+    so this returns the freshly created run immediately. The run row is the
+    honest record of what happens — its status and counters are filled in by
+    the worker, not fabricated here.
+    """
+    brief = _get_or_404(db, brief_id)
+
+    run = BriefRun(brief_id=brief.id, status=BriefRunStatus.RUNNING.value)
+    db.add(run)
+    db.flush()
+
+    enqueue(
+        db,
+        "brief.run",
+        {"brief_run_id": str(run.id), "brief_id": str(brief.id)},
+        priority=70.0,
+        dedup_key=f"brief.run:{run.id}",
     )
+    db.commit()
+    db.refresh(run)
+
+    return BriefRunOut.model_validate(run)
