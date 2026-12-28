@@ -30,6 +30,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.acquisition import politeness
+from app.acquisition.proxy import ProxyPool, pool_from_setting
 from app.acquisition.ssrf import SSRFBlocked, assert_safe_url
 from app.config import get_settings
 from app.logging_setup import get_logger
@@ -108,9 +109,28 @@ class FetchResult:
             return self.content.decode("utf-8", errors="replace")
 
 
+#: Built once from settings. None means "not yet built"; the pool itself may be
+#: empty (falsy), which is the default.
+_PROXY_POOL: "ProxyPool | None" = None
+
+
+def _proxy_for_request() -> str | None:
+    """The next proxy URL when the pool is enabled and non-empty, else None."""
+    global _PROXY_POOL
+    settings = get_settings()
+    if not settings.http_proxy_enabled:
+        return None
+    if _PROXY_POOL is None:
+        _PROXY_POOL = pool_from_setting(settings.http_proxies)
+    return _PROXY_POOL.next()
+
+
 def _build_client(timeout: float) -> httpx.Client:
     settings = get_settings()
     return httpx.Client(
+        # Off by default. When enabled, egress is spread over the pool; the
+        # per-hop SSRF re-validation in _request_once still runs regardless.
+        proxy=_proxy_for_request(),
         timeout=httpx.Timeout(timeout, connect=min(10.0, timeout)),
         # Redirects are handled manually so each hop is re-validated.
         follow_redirects=False,

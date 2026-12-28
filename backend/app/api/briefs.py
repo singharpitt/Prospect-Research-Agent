@@ -11,19 +11,28 @@ All routes require the operator token, like the rest of the API.
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_token
+from app.api.system import _csv_safe
 from app.core.brief import BriefValidationError, validate_brief_config
+from app.core.labels import email_label, label_present
 from app.db import get_db
 from app.jobq import enqueue
 from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
+from app.models.evidence import Evidence, Source
+from app.models.organization import Organization
+from app.models.person import Person
+from app.models.prospect import Prospect
 
 router = APIRouter(prefix="/api", tags=["briefs"], dependencies=[Depends(require_token)])
 
@@ -256,3 +265,112 @@ def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut
     db.refresh(run)
 
     return BriefRunOut.model_validate(run)
+
+
+# --- Export ---------------------------------------------------------------
+
+#: How each wanted field is pulled from a prospect/person/org and labelled.
+#: Keyed by the WantedField string value. Each entry is (header, getter) where
+#: getter(prospect, person, org) -> (value, provenance_label).
+def _field_extractors():
+    return {
+        "company_email": lambda p, _pe, _o: (p.company_email or "", label_present(p.company_email)),
+        "phone": lambda p, _pe, _o: (p.phone or "", label_present(p.phone)),
+        "linkedin_url": lambda _p, pe, _o: (
+            (pe.linkedin_url if pe else "") or "",
+            label_present(pe.linkedin_url if pe else None),
+        ),
+        "socials": lambda p, _pe, _o: (p.professional_url or "", label_present(p.professional_url)),
+        "person_email": lambda p, _pe, _o: (
+            p.email_address or "",
+            email_label(p.email_address, p.email_status, p.email_acquisition),
+        ),
+        "address": lambda _p, _pe, o: (
+            ((o.headquarters_address if o else "") or "").replace("\n", " "),
+            label_present(o.headquarters_address if o else None),
+        ),
+        "booking_url": lambda p, _pe, _o: (p.booking_url or "", label_present(p.booking_url)),
+    }
+
+
+@router.get("/briefs/{brief_id}/export.csv")
+def export_brief(
+    brief_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    status: str = "accepted",
+) -> StreamingResponse:
+    """Export a brief's results as CSV: one row per prospect, only the brief's
+    wanted fields, each paired with a provenance label (verified/found/guessed).
+
+    Companies are those the brief's own discovery source touched (joined through
+    evidence), so the export reflects exactly what this brief produced. Blank
+    values are kept on purpose — a blank with no label is an honest "not found",
+    which is more useful than omitting the row.
+    """
+    brief = _get_or_404(db, brief_id)
+    extractors = _field_extractors()
+    wanted = [f for f in (brief.wanted_fields or []) if f in extractors]
+
+    # Columns: identity, then each wanted field followed by its label column.
+    columns = ["company", "domain", "full_name", "title"]
+    for field in wanted:
+        columns.append(field)
+        columns.append(f"{field}_source")
+
+    statuses = [s.strip() for s in status.split(",") if s.strip()]
+
+    source = db.scalar(select(Source).where(Source.key == f"brief:{brief_id}"))
+    org_ids: list[uuid.UUID] = []
+    if source is not None:
+        org_ids = list(
+            db.execute(
+                select(Evidence.organization_id)
+                .where(Evidence.source_id == source.id, Evidence.organization_id.isnot(None))
+                .distinct()
+            ).scalars()
+        )
+
+    prospects: list[Prospect] = []
+    if org_ids:
+        query = select(Prospect).where(Prospect.organization_id.in_(org_ids))
+        if statuses:
+            query = query.where(Prospect.status.in_(statuses))
+        prospects = list(
+            db.execute(query.order_by(Prospect.confidence.desc(), Prospect.full_name)).scalars()
+        )
+
+    # A brief is bounded by its company_limit, so the whole export fits in
+    # memory. Build it fully while the request session is still open — a
+    # generator would run after the session closed (see system.py's export).
+    org_cache: dict[uuid.UUID, Organization | None] = {}
+    person_cache: dict[uuid.UUID, Person | None] = {}
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(columns)
+    for prospect in prospects:
+        if prospect.organization_id not in org_cache:
+            org_cache[prospect.organization_id] = db.get(Organization, prospect.organization_id)
+        org = org_cache[prospect.organization_id]
+        if prospect.person_id not in person_cache:
+            person_cache[prospect.person_id] = db.get(Person, prospect.person_id)
+        person = person_cache[prospect.person_id]
+
+        row = [
+            prospect.company_name,
+            prospect.domain or "",
+            prospect.full_name,
+            prospect.title or "",
+        ]
+        for field in wanted:
+            value, label = extractors[field](prospect, person, org)
+            row.append(value)
+            row.append(label)
+        writer.writerow([_csv_safe(v) for v in row])
+
+    filename = f"brief-{brief_id}.csv"
+    return StreamingResponse(
+        iter([buffer.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

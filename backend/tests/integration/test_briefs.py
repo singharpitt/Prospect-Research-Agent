@@ -88,12 +88,15 @@ class TestCrud:
         )
         assert r.status_code == 400
 
-    def test_run_is_not_implemented_yet(self, db):
+    def test_run_creates_a_run_and_enqueues(self, db):
         client, headers = _client(db)
         bid = client.post("/api/briefs", json=MINIMAL, headers=headers).json()["id"]
         r = client.post(f"/api/briefs/{bid}/run", headers=headers)
-        assert r.status_code == 501
-        assert client.get(f"/api/briefs/{bid}/runs", headers=headers).json() == []
+        # Phase 2: a run is created and the job enqueued (202), not 501.
+        assert r.status_code == 202, r.text
+        assert r.json()["status"] == "running"
+        runs = client.get(f"/api/briefs/{bid}/runs", headers=headers).json()
+        assert len(runs) == 1
 
     def test_auth_is_required(self, db):
         client, _ = _client(db)

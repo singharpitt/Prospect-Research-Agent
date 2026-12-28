@@ -219,6 +219,9 @@ export default function Briefs() {
                     <button type="button" className="btn" onClick={() => run.mutate(selected)}>
                       Run
                     </button>
+                    <a className="btn" href={`/api/briefs/${selected}/export.csv`}>
+                      Export CSV
+                    </a>
                     <button
                       type="button"
                       className="btn danger"

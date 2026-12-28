@@ -739,3 +739,10 @@ table.data tbody tr.clickable { cursor: pointer; }
 .login-input { width: 100%; }
 .login-error { color: var(--bad); font-size: var(--fs-small); margin-top: 10px; }
 .login-btn { margin-top: 16px; width: 100%; height: 36px; }
+
+/* A link styled as a button (e.g. Export CSV download). */
+a.btn {
+  display: inline-flex; align-items: center; text-decoration: none;
+  border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+}
+a.btn:hover { background: var(--bg-hover); }

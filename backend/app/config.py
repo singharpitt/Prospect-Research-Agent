@@ -101,6 +101,12 @@ class Settings(BaseSettings):
     # never fetched — only the URL is read from search results.
     linkedin_search_enabled: bool = False
 
+    # --- Optional outbound proxy pool (load-spreading, off by default) -----
+    # See app/acquisition/proxy.py for the security trade-off. Comma-separated
+    # proxy URLs, used round-robin, only when http_proxy_enabled is true.
+    http_proxy_enabled: bool = False
+    http_proxies: str = ""
+
     @field_validator("log_level")
     @classmethod
     def _upper(cls, v: str) -> str:
