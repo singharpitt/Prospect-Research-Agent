@@ -601,6 +601,34 @@ def cmd_brief(args: argparse.Namespace) -> int:
         return 0
 
 
+def cmd_icp(args: argparse.Namespace) -> int:
+    """Inspect stored ICP profiles."""
+    from app.models.icp import IcpProfileRow
+
+    with session_scope() as session:
+        if args.action == "list":
+            rows = session.execute(
+                select(IcpProfileRow).order_by(IcpProfileRow.name)
+            ).scalars().all()
+            if not rows:
+                print("no stored ICP profiles (the bundled default still applies)")
+                return 0
+            for r in rows:
+                mark = " *default" if r.is_default else ""
+                print(f"{r.key:<20} {r.name}{mark}")
+            return 0
+
+        # show
+        row = session.execute(
+            select(IcpProfileRow).where(IcpProfileRow.key == args.key)
+        ).scalar_one_or_none()
+        if row is None:
+            print("no such profile", file=sys.stderr)
+            return 1
+        print(json.dumps(row.definition, indent=2))
+        return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
@@ -719,6 +747,13 @@ def main(argv: list[str] | None = None) -> int:
     brief_add.add_argument("--limit", type=int, default=50, help="company limit")
     brief_add.add_argument("--budget", type=float, default=0, help="spend cap (0 = free only)")
     brief.set_defaults(func=cmd_brief)
+
+    icp = sub.add_parser("icp", help="inspect stored ICP profiles")
+    icp_sub = icp.add_subparsers(dest="action", required=True)
+    icp_sub.add_parser("list", help="list stored ICP profiles")
+    icp_show = icp_sub.add_parser("show", help="print one profile's definition")
+    icp_show.add_argument("key", help="profile key, e.g. global_default")
+    icp.set_defaults(func=cmd_icp)
 
     args = parser.parse_args(argv)
     return args.func(args)

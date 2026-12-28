@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import briefs, organizations, prospects, suppressions, system
+from app.api import briefs, icp, organizations, prospects, suppressions, system
 from app.config import get_settings
 from app.logging_setup import configure_logging, get_logger
 
@@ -35,6 +35,20 @@ async def lifespan(app: FastAPI):
         cors_origins=settings.cors_origin_list,
         auth_enabled=bool(settings.api_token),
     )
+    # Seed the default ICP profile (so the editor has a base to show) and warm
+    # the profile cache from the database. Wrapped because a not-yet-migrated
+    # database must not stop the API from starting: scoring falls back to the
+    # bundled default profile regardless.
+    try:
+        from app.core.icp import ensure_default_profile_row, refresh_profiles_from_db
+        from app.db import session_scope
+
+        with session_scope() as session:
+            ensure_default_profile_row(session)
+        with session_scope() as session:
+            refresh_profiles_from_db(session)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("icp.startup_refresh_skipped", error=str(exc)[:300])
     yield
     log.info("api.stopping")
 
@@ -62,7 +76,7 @@ def create_app() -> FastAPI:
         # wildcard would let any site in a browser read the operator's data.
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         max_age=600,
     )
@@ -113,6 +127,7 @@ def create_app() -> FastAPI:
     app.include_router(organizations.router)
     app.include_router(suppressions.router)
     app.include_router(briefs.router)
+    app.include_router(icp.router)
 
     @app.get("/", include_in_schema=False)
     def root() -> dict[str, str]:

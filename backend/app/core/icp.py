@@ -172,6 +172,93 @@ def reset_profile_cache() -> None:
     _PROFILE_CACHE = None
 
 
+# --- Database-backed profiles --------------------------------------------
+# The default profile and the optional on-disk file stay as fallbacks; the
+# database is the editable layer on top, so an operator can tune scoring from
+# the UI without a deploy. Writers call refresh_profiles_from_db to repopulate
+# the cache, which keeps get_profile's signature unchanged and the scorer
+# untouched.
+
+_TUPLE_FIELDS = ("ideal_open_roles", "ideal_employee_range")
+
+
+def profile_from_definition(definition: dict) -> ICPProfile:
+    """Build an ICPProfile from a stored/edited definition, or raise ValueError.
+
+    JSON has no tuples, so the two range fields arrive as lists; they are
+    coerced back so the dataclass matches what the code constructs directly.
+    Unknown keys raise TypeError from the constructor, which the callers turn
+    into a 400 -- a malformed profile is refused at write time, never stored to
+    break scoring later.
+    """
+    data = dict(definition)
+    for field_name in _TUPLE_FIELDS:
+        value = data.get(field_name)
+        if isinstance(value, list):
+            data[field_name] = tuple(value)
+    return ICPProfile(**data)
+
+
+def refresh_profiles_from_db(session) -> dict[str, ICPProfile]:
+    """Rebuild the profile cache as default + on-disk file + database rows.
+
+    Database rows win on a key collision, because they are the layer the
+    operator edits. A row that will not parse is skipped and logged rather than
+    taking the whole cache down with it.
+    """
+    from app.models.icp import IcpProfileRow
+
+    global _PROFILE_CACHE
+    profiles: dict[str, ICPProfile] = dict(load_profiles())  # default (+ file)
+
+    rows = session.execute(select_icp_rows()).scalars().all()
+    for row in rows:
+        try:
+            profiles[row.key] = profile_from_definition(row.definition)
+        except (TypeError, ValueError) as exc:
+            log.error(
+                "icp.db_profile_invalid", key=row.key, error=str(exc)[:300],
+                note="skipping this row; other profiles are unaffected",
+            )
+
+    _PROFILE_CACHE = profiles
+    return profiles
+
+
+def select_icp_rows():
+    """Deferred import of the ORM select so core.icp has no model import at top."""
+    from sqlalchemy import select
+
+    from app.models.icp import IcpProfileRow
+
+    return select(IcpProfileRow)
+
+
+def ensure_default_profile_row(session) -> bool:
+    """Seed the bundled default into the database if no profiles exist yet.
+
+    So the UI editor always has something to show and tune on a fresh install.
+    Returns True if a row was created. The bundled DEFAULT_PROFILE remains the
+    code fallback regardless, so deleting the seeded row cannot break scoring.
+    """
+    from app.models.icp import IcpProfileRow
+
+    existing = session.execute(select_icp_rows()).scalars().first()
+    if existing is not None:
+        return False
+    session.add(
+        IcpProfileRow(
+            key=DEFAULT_PROFILE.key,
+            name=DEFAULT_PROFILE.name,
+            definition=DEFAULT_PROFILE.as_dict(),
+            is_default=True,
+        )
+    )
+    session.flush()
+    log.info("icp.default_profile_seeded", key=DEFAULT_PROFILE.key)
+    return True
+
+
 @dataclass
 class ICPResult:
     score: float
