@@ -35,11 +35,11 @@ its source.
 | ICP | Profiles in DB, `/api/icp/profiles` CRUD, scorer reads DB with fallback, startup seed | **done** |
 | Login | Single-operator password, signed session cookie, token still accepted | **done** |
 | UI | Redesign: Overview (funnel, yield, activity, coverage), Briefs, ICP editor, login screen, regrouped nav | **done** |
-| 2 | **Brief execution**: a `web_search`-driven discovery adapter; `brief.run` job; the budget ledger spent against the cap | **next** |
-| 3 | Flexible extraction: collect only a brief's wanted fields; the LinkedIn-URL finder (no LinkedIn scraping); verified/found/guessed labelling; blanks allowed | todo |
-| 4 | Output (CSV/table per brief) + optional proxy pool for load-spreading | todo |
-| 5 | Security test suite (`backend/tests/security/`) against PRA's own safeguards | todo |
-| 6 | Deploy: Oracle Cloud Free Tier + Tailscale, private | todo |
+| 2 | **Brief execution**: pluggable search backend (null default / Brave behind a key); `brief.run` job; budget ledger spent against the cap | **done** |
+| 3 | LinkedIn-URL finder via search (never scraping LinkedIn), opt-in, found-not-verified labelling | **done** |
+| 4 | Per-brief CSV export (only wanted fields, each labelled verified/found/guessed) + optional opt-in proxy pool | **done** |
+| 5 | Security test suite (`backend/tests/security/`) against PRA's own safeguards (SSRF, CSV injection, URL validator, auth) | **done** |
+| 6 | Deploy: Oracle Cloud Free Tier + Tailscale, private | **next** |
 
 ## Notes for the next session
 
