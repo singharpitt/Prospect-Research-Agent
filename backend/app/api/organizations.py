@@ -6,6 +6,7 @@ import uuid
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import Select, asc, desc, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -18,7 +19,11 @@ from app.api.schemas import (
     OrganizationListResponse,
     OrganizationSummary,
 )
+from app.core.blockers import classify_buyers, open_reviews, tally
+from app.core.resolution import merge_organizations, open_merge_reviews
 from app.db import get_db
+from app.jobq import enqueue
+from app.jobq import keys as job_keys
 from app.models.base import BuyerTier, DomainStatus, OrgStatus
 from app.models.evidence import Evidence, Signal, Source, Technology
 from app.models.ops import MergeDecision
@@ -149,13 +154,45 @@ def list_organizations(
         .offset(page.offset)
     )
     organizations = db.execute(stmt).scalars().all()
+    buyers = _buyers_by_organization(db)
     return OrganizationListResponse(
         total=total, limit=page.limit, offset=page.offset,
-        items=[_summary(db, org) for org in organizations],
+        items=[_summary(db, org, buyers) for org in organizations],
     )
 
 
-def _summary(db: Session, org: Organization) -> OrganizationSummary:
+_GATE_WORDS = {
+    "country": "Country is outside your target list",
+    "exclusion": "Name matches an excluded kind of company",
+    "size": "Larger than your size limit",
+    "domain": "No working website could be confirmed",
+    "domain_exclusion": "Website is on your exclusion list",
+}
+
+
+def rejection_reason(org: Organization) -> str | None:
+    """Why scoring turned this company away, or None if it did not."""
+    if org.status != OrgStatus.REJECTED:
+        return None
+    for gate, verdict in ((org.icp_reasons or {}).get("gates") or {}).items():
+        if str(verdict).startswith("failed"):
+            return _GATE_WORDS.get(gate, str(verdict))
+    return None
+
+
+def _buyers_by_organization(db: Session) -> dict[uuid.UUID, list[str]]:
+    reviews = open_reviews(db)
+    groups: dict[uuid.UUID, list[str]] = {}
+    for person_id, blocker in classify_buyers(db).items():
+        review = reviews.get(person_id)
+        if review is None or str(review.decision) != "not_fit":
+            groups.setdefault(blocker.organization_id, []).append(blocker.group)
+    return groups
+
+
+def _summary(
+    db: Session, org: Organization, buyers: dict[uuid.UUID, list[str]]
+) -> OrganizationSummary:
     buyer_count = db.execute(
         select(func.count(Person.id)).where(
             Person.organization_id == org.id, Person.buyer_tier != BuyerTier.NON_BUYER
@@ -185,6 +222,8 @@ def _summary(db: Session, org: Organization) -> OrganizationSummary:
         buyer_count=buyer_count,
         evidence_count=evidence_count,
         top_signal=signal.value_text if signal else None,
+        buyers_by_blocker=tally(buyers.get(org.id, [])),
+        rejected_because=rejection_reason(org),
         phone=org.phone,
         contact_email=org.contact_email,
         first_seen_at=org.first_seen_at,
@@ -248,7 +287,7 @@ def get_organization(
         for evidence, source_key, source_trust in current
     }
 
-    base = _summary(db, org)
+    base = _summary(db, org, _buyers_by_organization(db))
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc)
@@ -370,8 +409,7 @@ def list_merge_reviews(
 ) -> list[MergeReviewOut]:
     """Pairs entity resolution declined to decide alone."""
     rows = db.execute(
-        select(MergeDecision)
-        .where(MergeDecision.decision == "needs_review")
+        open_merge_reviews()
         .order_by(MergeDecision.score.desc())
         .limit(limit)
     ).scalars().all()
@@ -397,3 +435,54 @@ def list_merge_reviews(
         )
         for r in rows
     ]
+
+
+class MergeResolution(BaseModel):
+    #: ``merge`` folds the two records into one; ``separate`` records that they
+    #: are different companies so the question is not asked again.
+    action: Literal["merge", "separate"]
+    #: Which record survives a merge. Defaults to the earlier-suggested one.
+    keep_id: uuid.UUID | None = None
+
+
+@router.post("/merge-reviews/{review_id}", tags=["data quality"])
+def resolve_merge_review(
+    review_id: uuid.UUID, body: MergeResolution, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    review = db.execute(
+        select(MergeDecision).where(MergeDecision.id == review_id).with_for_update()
+    ).scalar_one_or_none()
+    if review is None:
+        raise HTTPException(404, "merge review not found")
+    if review.decision != "needs_review":
+        raise HTTPException(409, "this pair was already decided")
+
+    pair = {review.survivor_id, review.candidate_id}
+    if body.action == "separate":
+        review.decision = "rejected"
+        review.decided_by = "operator"
+        review.decided_at = func.now()
+        db.commit()
+        return {"id": str(review_id), "decision": "rejected"}
+
+    keep = body.keep_id or review.survivor_id
+    if keep not in pair:
+        raise HTTPException(422, "keep_id must be one of the two companies")
+    loser = (pair - {keep}).pop()
+    score, rules = review.score, review.rules_matched
+    # merge_organizations writes its own decision row, so the question is
+    # removed rather than left as a second, contradictory record of one event.
+    db.delete(review)
+    try:
+        merge_organizations(
+            db, keep, loser, score=score, rules=rules, decided_by="operator",
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
+    enqueue(
+        db, "prospect.evaluate", {"organization_id": str(keep)}, priority=60.0,
+        dedup_key=job_keys.evaluate_organization(keep),
+    )
+    db.commit()
+    return {"id": str(review_id), "decision": "merged", "kept_id": str(keep)}

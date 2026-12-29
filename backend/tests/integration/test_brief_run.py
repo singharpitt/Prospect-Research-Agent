@@ -69,7 +69,10 @@ def test_results_become_a_brief_source_and_discovery(db, monkeypatch):
     out = handler.run_brief(db, _job(run.id, brief.id))
     db.flush()
 
-    assert run.status == BriefRunStatus.SUCCEEDED.value
+    # Handing websites over is the start of the work, not the end of it.
+    assert run.status == BriefRunStatus.RUNNING.value
+    assert run.finished_at is None
+    assert db.scalar(select(Job).where(Job.job_type == "brief.track")) is not None
     assert out["backend"] == "fake"
     assert out["queries_run"] == 1
     # linkedin.com filtered out; the two company domains kept.
@@ -87,7 +90,7 @@ def test_results_become_a_brief_source_and_discovery(db, monkeypatch):
     assert discover.payload["brief_id"] == str(brief.id)
 
 
-def test_null_backend_completes_with_a_note(db, monkeypatch):
+def test_nothing_to_read_fails_and_says_what_to_do(db, monkeypatch):
     from app.core.search import NullSearchBackend
 
     monkeypatch.setattr(handler, "get_search_backend", lambda _s: NullSearchBackend())
@@ -95,10 +98,10 @@ def test_null_backend_completes_with_a_note(db, monkeypatch):
 
     out = handler.run_brief(db, _job(run.id, brief.id))
 
-    assert run.status == BriefRunStatus.SUCCEEDED.value
-    assert out["backend"] == "none"
+    assert run.status == BriefRunStatus.FAILED.value
+    assert run.finished_at is not None
+    assert "Paste company websites" in run.last_error
     assert out["domains_found"] == 0
-    assert "no search backend" in out["note"]
     # No brief source created when nothing was found.
     assert db.scalar(select(Source).where(Source.key == f"brief:{brief.id}")) is None
 

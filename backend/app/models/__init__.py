@@ -49,6 +49,7 @@ from app.models.brief import (  # noqa: F401
 )
 from app.models.icp import IcpProfileRow  # noqa: F401
 from app.models.prospect import Prospect  # noqa: F401
+from app.models.review import PersonReview, ReviewDecision  # noqa: F401
 from app.models.person import (  # noqa: F401
     DomainEmailProfile,
     Email,
@@ -69,4 +70,5 @@ __all__ = [
     "Brief", "BriefRun", "BriefStatus", "BriefRunStatus",
     "WantedField", "FieldStrictness",
     "IcpProfileRow",
+    "PersonReview", "ReviewDecision",
 ]

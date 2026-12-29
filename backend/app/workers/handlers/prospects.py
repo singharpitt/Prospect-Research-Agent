@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core import evidence as ev
-from app.core.icp import get_profile, size_band
+from app.core.icp import profile_for, size_band
 from app.core.prospect import ProspectInput, evaluate as evaluate_acceptance, refresh_interval
 from app.logging_setup import get_logger
 from app.models.base import (
@@ -246,7 +246,7 @@ def _gather(session: Session, person: Person, organization: Organization) -> Pro
     ).scalar_one()
 
     email = _best_email(session, person)
-    profile = get_profile(organization.icp_profile_key or "global_default")
+    profile = profile_for(session, organization.icp_profile_key)
 
     suppressed = session.execute(
         select(SuppressionEntry).where(

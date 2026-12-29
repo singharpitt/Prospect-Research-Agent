@@ -10,19 +10,23 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, StreamingResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_token
 from app.api.schemas import (
     DashboardStats,
     HostHealthOut,
+    JobListResponse,
+    JobOut,
     QueueStat,
     SourceOut,
 )
 from app.config import get_settings
+from app.core.blockers import BLOCKERS, classify_buyers, open_reviews, tally
 from app.core.evidence import source_scoreboard
 from app.core.evidence_store import store_stats
+from app.core.resolution import open_merge_reviews
 from app.db import get_db
 from app.jobq import enqueue, queue_stats
 from app.logging_setup import get_logger
@@ -30,13 +34,15 @@ from app.models.base import (
     BuyerTier,
     DomainStatus,
     EmailStatus,
+    JobStatus,
     OrgStatus,
     ProspectStatus,
 )
 from app.models.evidence import Evidence, RawDocument, Source
-from app.models.ops import HostHealth, MergeDecision
+from app.models.ops import HostHealth, Job
 from app.models.organization import Domain, Organization
 from app.models.person import Email, Person
+from app.sources import is_runnable
 
 log = get_logger(__name__)
 
@@ -94,24 +100,28 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
     # contact detail we hold at all; a usable contact is one strong enough to
     # act on. Reporting only the first would make the funnel look far healthier
     # than it is, which is the exact overclaim this product exists to avoid.
-    contact_candidates = db.execute(
-        select(func.count(func.distinct(Email.person_id))).where(
-            Email.person_id.is_not(None)
-        )
-    ).scalar_one()
-    usable_contacts = db.execute(
-        select(func.count(func.distinct(Email.person_id))).where(
-            Email.person_id.is_not(None),
-            Email.status.in_([EmailStatus.DELIVERABLE, EmailStatus.ACCEPT_ALL]),
-        )
-    ).scalar_one()
-    usable_contacts += db.execute(
+    #
+    # A booking page counts in both, or the "usable" subset could exceed the
+    # whole it is a subset of — which is what the dashboard showed.
+    booking_only = db.execute(
         select(func.count(Person.id)).where(
             Person.buyer_tier != BuyerTier.NON_BUYER,
             Person.booking_url.is_not(None),
             Person.id.not_in(select(Email.person_id).where(Email.person_id.is_not(None))),
         )
     ).scalar_one()
+    contact_candidates = db.execute(
+        select(func.count(func.distinct(Email.person_id))).where(
+            Email.person_id.is_not(None)
+        )
+    ).scalar_one() + booking_only
+    usable_contacts = db.execute(
+        select(func.count(func.distinct(Email.person_id))).where(
+            Email.person_id.is_not(None),
+            Email.status.in_([EmailStatus.DELIVERABLE, EmailStatus.ACCEPT_ALL]),
+        )
+    ).scalar_one()
+    usable_contacts += booking_only
     accepted = count_prospects(ProspectStatus.ACCEPTED)
 
     return DashboardStats(
@@ -147,9 +157,7 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
         raw_bytes=documents["raw_bytes"],
         deduplicated_fetches=documents["deduplicated_fetches"],
         merge_reviews_pending=db.execute(
-            select(func.count(MergeDecision.id)).where(
-                MergeDecision.decision == "needs_review"
-            )
+            select(func.count()).select_from(open_merge_reviews().subquery())
         ).scalar_one(),
         hosts_in_cooldown=db.execute(
             select(func.count(HostHealth.id)).where(HostHealth.cooldown_until > now)
@@ -195,6 +203,12 @@ def run_source(source_key: str, db: Session = Depends(get_db)) -> dict[str, Any]
         raise HTTPException(404, "source not found")
     if not source.enabled:
         raise HTTPException(409, "source is disabled")
+    if not is_runnable(source.adapter):
+        # `company_site` labels evidence read off company websites; it has no
+        # discovery adapter. Queueing it produced a job that could only die.
+        raise HTTPException(
+            409, "this source labels evidence and cannot be run on its own"
+        )
 
     job_id = enqueue(
         db,
@@ -278,6 +292,99 @@ def get_queue(db: Session = Depends(get_db)) -> list[QueueStat]:
     return [QueueStat(**s) for s in queue_stats(db)]
 
 
+@router.get("/jobs", response_model=JobListResponse)
+def list_jobs(
+    db: Session = Depends(get_db),
+    status: JobStatus = Query(JobStatus.DEAD),
+    limit: int = Query(100, ge=1, le=500),
+) -> JobListResponse:
+    """Individual jobs, newest first. Defaults to the ones that gave up."""
+    counts = {s.value: 0 for s in JobStatus}
+    counts.update(
+        {str(k): v for k, v in
+         db.execute(select(Job.status, func.count(Job.id)).group_by(Job.status)).all()}
+    )
+    jobs = db.execute(
+        select(Job).where(Job.status == status)
+        .order_by(func.coalesce(Job.finished_at, Job.created_at).desc(), Job.id)
+        .limit(limit)
+    ).scalars().all()
+
+    def ids(key: str) -> set[uuid.UUID]:
+        found = set()
+        for job in jobs:
+            try:
+                found.add(uuid.UUID(str((job.payload or {}).get(key))))
+            except ValueError:
+                continue
+        return found
+
+    names: dict[str, str] = {}
+    for key, column, name in (
+        ("organization_id", Organization.id, Organization.canonical_name),
+        ("person_id", Person.id, Person.full_name),
+        ("source_id", Source.id, Source.name),
+    ):
+        wanted = ids(key)
+        if wanted:
+            names.update(
+                {str(i): n for i, n in
+                 db.execute(select(column, name).where(column.in_(wanted))).all()}
+            )
+
+    items = []
+    for job in jobs:
+        out = JobOut.model_validate(job)
+        payload = job.payload or {}
+        out.subject = next(
+            (names[str(payload[k])] for k in ("person_id", "organization_id", "source_id")
+             if str(payload.get(k)) in names), None,
+        )
+        items.append(out)
+    return JobListResponse(total=counts[status.value], counts=counts, items=items)
+
+
+def _dead_job(db: Session, job_id: uuid.UUID) -> Job:
+    job = db.execute(select(Job).where(Job.id == job_id).with_for_update()).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(404, "job not found")
+    if job.status != JobStatus.DEAD:
+        raise HTTPException(409, f"only a stopped job can be changed; this one is {job.status}")
+    return job
+
+
+@router.post("/jobs/{job_id}/retry")
+def retry_job(job_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Queue a stopped job again, as new work with a fresh set of attempts."""
+    job = _dead_job(db, job_id)
+    new_id = enqueue(
+        db, job.job_type, job.payload, priority=job.priority,
+        dedup_key=job.dedup_key, max_attempts=job.max_attempts, target_host=job.target_host,
+    )
+    job.status = JobStatus.CANCELLED
+    db.commit()
+    return {"job_id": str(new_id), "status": "queued"}
+
+
+@router.post("/jobs/dismiss-stopped")
+def dismiss_stopped_jobs(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Acknowledge every stopped job. They stay on record as cancelled."""
+    result = db.execute(
+        update(Job).where(Job.status == JobStatus.DEAD.value)
+        .values(status=JobStatus.CANCELLED.value)
+    )
+    db.commit()
+    return {"dismissed": result.rowcount}
+
+
+@router.post("/jobs/{job_id}/dismiss")
+def dismiss_job(job_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, Any]:
+    job = _dead_job(db, job_id)
+    job.status = JobStatus.CANCELLED
+    db.commit()
+    return {"job_id": str(job_id), "status": "cancelled"}
+
+
 # --- Export ---------------------------------------------------------------
 
 # Characters that make a spreadsheet treat a cell as a formula rather than
@@ -326,8 +433,17 @@ EXPORT_COLUMNS = [
 def export_prospects(
     db: Session = Depends(get_db),
     limit: int = Query(10_000, ge=1, le=100_000),
-    status: str = Query("accepted"),
+    status: str = Query("accepted", description="prospect statuses, or 'all'"),
     min_confidence: float = Query(0.0, ge=0, le=1),
+    q: str | None = Query(None, max_length=200),
+    buyer_tier: list[str] | None = Query(None),
+    missing: list[str] | None = Query(None),
+    country: list[str] | None = Query(None),
+    contactability: list[str] | None = Query(None),
+    email_status: list[str] | None = Query(None),
+    stale: bool | None = Query(None),
+    blocker: str | None = Query(None),
+    review: str | None = Query(None),
 ) -> StreamingResponse:
     """Export prospects as CSV — one row per person.
 
@@ -345,6 +461,7 @@ def export_prospects(
     """
     from sqlalchemy.orm import Session as SASession
 
+    from app.api.prospects import _apply_filters as _filter_people
     from app.models.prospect import Prospect
 
     # Validated here, not inside the generator. Once StreamingResponse has
@@ -354,8 +471,15 @@ def export_prospects(
     # else. A half-written export is worse than an error, because nothing
     # downstream can tell it apart from a small one.
     valid = {s.value for s in ProspectStatus}
-    statuses = [s.strip() for s in status.split(",") if s.strip()]
+    statuses = (
+        sorted(valid) if status.strip() == "all"
+        else [s.strip() for s in status.split(",") if s.strip()]
+    )
     unknown = [s for s in statuses if s not in valid]
+    if blocker is not None and blocker not in BLOCKERS:
+        raise HTTPException(422, f"unknown blocker; expected any of {list(BLOCKERS)}")
+    if review not in (None, "active", "undecided", "keep", "research", "not_fit"):
+        raise HTTPException(422, "unknown review filter")
     if unknown:
         raise HTTPException(
             status_code=422,
@@ -385,9 +509,23 @@ def export_prospects(
     # while a row whose score falls is emitted twice. A list of ids is a real
     # membership snapshot and costs ~16 bytes each — 1.6 MB at the 100k cap.
     with SASession(bind=bind) as ids_session:
+        # The same filters the People screen applies, so "export this list" means
+        # the list on the screen.
+        chosen = _filter_people(
+            select(Prospect.id), q=q, status=None, country=country,
+            buyer_tier=buyer_tier, function=None, email_status=email_status, acquisition=None,
+            size_band=None, source=None, min_confidence=None, min_icp=None,
+            has_email=None, missing=missing, contactability=contactability, stale=stale,
+            # Someone ruled out appears only when asked for by name.
+            review=review or "active",
+        )
+        if blocker is not None:
+            chosen = chosen.where(Prospect.person_id.in_(
+                [i for i, b in classify_buyers(ids_session).items() if b.group == blocker]
+            ))
         ordered_ids = list(
             ids_session.execute(
-                select(Prospect.id)
+                chosen
                 .where(
                     Prospect.status.in_(statuses),
                     Prospect.status != ProspectStatus.SUPPRESSED,
@@ -503,6 +641,77 @@ def export_prospects(
         stream(),
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="prospects-{stamp}.csv"'},
+    )
+
+
+COMPANY_EXPORT_COLUMNS = [
+    "company_id", "company", "website", "country", "industry", "employee_count",
+    "status", "score", "rejected_because", "company_email", "company_phone",
+    "company_address", "buyers", "buyers_ready", "buyers_more_work",
+    "buyers_nothing_published", "buyers_no_email", "first_seen_at", "next_check_at",
+]
+
+
+@router.get("/export/companies.csv")
+def export_companies(
+    db: Session = Depends(get_db),
+    status: str = Query("qualified,active", description="company statuses, or 'all'"),
+    q: str | None = Query(None, max_length=200),
+) -> StreamingResponse:
+    """Export companies as CSV — one row per company, merged records excluded."""
+    from app.api.organizations import _apply_filters, _live, rejection_reason
+
+    valid = {s.value for s in OrgStatus} - {OrgStatus.MERGED.value}
+    if status.strip() == "all":
+        statuses: list[str] | None = None
+    else:
+        statuses = [s.strip() for s in status.split(",") if s.strip()]
+        unknown = [s for s in statuses if s not in valid]
+        if unknown or not statuses:
+            raise HTTPException(
+                422, f"unknown status {unknown}; expected any of {sorted(valid)} or 'all'"
+            )
+
+    reviews = open_reviews(db)
+    groups: dict[uuid.UUID, list[str]] = {}
+    for person_id, blocker in classify_buyers(db).items():
+        review = reviews.get(person_id)
+        if review is None or str(review.decision) != "not_fit":
+            groups.setdefault(blocker.organization_id, []).append(blocker.group)
+
+    organizations = db.execute(
+        _apply_filters(
+            _live(select(Organization)), q=q, status=statuses, country=None,
+            min_icp=None, max_icp=None, has_domain=None, has_buyers=None,
+        ).order_by(Organization.icp_score.desc().nullslast(), Organization.canonical_name,
+                   Organization.id)
+    ).scalars().all()
+
+    # Built whole while the request session is open: a company row is small and
+    # there are far fewer companies than people.
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(COMPANY_EXPORT_COLUMNS)
+    for org in organizations:
+        counts = tally(groups.get(org.id, []))
+        writer.writerow([
+            _csv_safe(v) for v in [
+                str(org.id), org.canonical_name, org.primary_domain or "",
+                org.country_code or "", org.industry or "",
+                "" if org.employee_count is None else org.employee_count,
+                str(org.status), "" if org.icp_score is None else org.icp_score,
+                rejection_reason(org) or "", org.contact_email or "", org.phone or "",
+                (org.headquarters_address or "").replace("\n", " "),
+                sum(counts.values()), counts["ready"], counts["more_work"],
+                counts["nothing_published"], counts["no_email"],
+                org.first_seen_at or "", org.refresh_due_at or "",
+            ]
+        ])
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    return StreamingResponse(
+        iter([buffer.getvalue()]), media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="companies-{stamp}.csv"'},
     )
 
 

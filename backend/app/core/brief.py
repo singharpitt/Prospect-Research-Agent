@@ -16,7 +16,8 @@ sub-division and rejecting an unknown city would be worse than trusting it.
 
 from __future__ import annotations
 
-from app.core.normalize import normalize_country_code
+from app.core.domain_inference import is_plausible_company_domain
+from app.core.normalize import normalize_country_code, registrable_domain
 from app.models.brief import FieldStrictness, WantedField
 
 ALL = "all"
@@ -128,6 +129,35 @@ def validate_field_strictness(
     return out
 
 
+#: Enough for any hand-made list, small enough that a paste of the wrong file is
+#: refused rather than crawled.
+MAX_WEBSITES = 500
+
+
+def validate_websites(values: object) -> list[str]:
+    """Company websites the operator already has, as registrable domains.
+
+    Every bad entry is named at once. A list is pasted from somewhere, and
+    fixing it one rejected line per attempt is how people give up on it.
+    """
+    out: list[str] = []
+    bad: list[str] = []
+    for raw in _norm_list(values, field="company_filters.websites"):
+        domain = registrable_domain(raw) if "." in raw and " " not in raw else None
+        if not domain or not is_plausible_company_domain(domain):
+            bad.append(raw)
+        elif domain not in out:
+            out.append(domain)
+    if bad:
+        raise BriefValidationError(
+            "these are not company websites: " + ", ".join(b[:60] for b in bad[:10])
+            + (f" and {len(bad) - 10} more" if len(bad) > 10 else "")
+        )
+    if len(out) > MAX_WEBSITES:
+        raise BriefValidationError(f"at most {MAX_WEBSITES} websites per brief")
+    return out
+
+
 def validate_company_filters(filters: object) -> dict:
     """Return a normalised company-filter block."""
     if filters is None:
@@ -142,6 +172,7 @@ def validate_company_filters(filters: object) -> dict:
             size_band = None
 
     return {
+        "websites": validate_websites(filters.get("websites")),
         "keywords": _norm_list(filters.get("keywords"), field="company_filters.keywords"),
         "name_excludes": _norm_list(
             filters.get("name_excludes"), field="company_filters.name_excludes"

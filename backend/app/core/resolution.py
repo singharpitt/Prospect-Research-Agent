@@ -32,7 +32,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.normalize import (
     normalize_identifier,
@@ -666,6 +666,33 @@ def merge_organizations(
         .values(organization_id=survivor_id)
     )
 
+    # The prospect row names its company twice over, and both would go on
+    # pointing at a record no list shows any more.
+    from app.models.prospect import Prospect
+
+    session.flush()
+    session.execute(
+        Prospect.__table__.update()
+        .where(Prospect.__table__.c.organization_id == loser_id)
+        .values(
+            organization_id=survivor_id,
+            company_name=survivor.canonical_name[:512],
+            domain=survivor.primary_domain or loser.primary_domain,
+        )
+    )
+
+    # One primary website per company. The survivor's stands; the loser's is
+    # used only when the survivor had none.
+    domains = session.execute(
+        select(Domain).where(
+            Domain.organization_id == survivor_id, Domain.is_primary.is_(True)
+        )
+    ).scalars().all()
+    if survivor.primary_domain is None and domains:
+        survivor.primary_domain = domains[0].registrable_domain
+    for domain in domains:
+        domain.is_primary = domain.registrable_domain == survivor.primary_domain
+
     loser.status = OrgStatus.MERGED
     loser.merged_into_id = survivor_id
     survivor.last_seen_at = _now()
@@ -689,6 +716,26 @@ def merge_organizations(
         score=score, decided_by=decided_by,
     )
     return survivor
+
+
+def open_merge_reviews():
+    """Undecided pairs whose two companies are both still separate.
+
+    A pair stops being a question once either side was merged elsewhere, but its
+    row stays ``needs_review``; counting it would ask the operator to decide
+    something that can no longer be done.
+    """
+    left, right = aliased(Organization), aliased(Organization)
+    return (
+        select(MergeDecision)
+        .join(left, left.id == MergeDecision.survivor_id)
+        .join(right, right.id == MergeDecision.candidate_id)
+        .where(
+            MergeDecision.decision == "needs_review",
+            left.status != OrgStatus.MERGED,
+            right.status != OrgStatus.MERGED,
+        )
+    )
 
 
 def _reassign_unique(session, model, loser_id, survivor_id, *, key, survivor_key) -> None:

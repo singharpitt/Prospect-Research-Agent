@@ -23,12 +23,20 @@ from app.api.schemas import (
     ProspectListResponse,
     ProspectSummary,
 )
+from app.core.blockers import (
+    Blocker,
+    classify_buyers,
+    not_fit_person_ids,
+    open_reviews,
+    tally,
+)
 from app.db import get_db
 from app.models.base import BuyerTier, ProspectStatus
 from app.models.evidence import Evidence, Source
 from app.models.organization import Domain, Organization
 from app.models.person import Email, Person
 from app.models.prospect import Prospect
+from app.models.review import PersonReview
 
 router = APIRouter(prefix="/api", tags=["prospects"], dependencies=[Depends(require_token)])
 
@@ -62,7 +70,27 @@ def _apply_filters(
     contactability: list[str] | None = None,
     missing: list[str] | None = None,
     stale: bool | None = None,
+    review: str | None = None,
+    organization_id: uuid.UUID | None = None,
 ) -> Select:
+    if organization_id is not None:
+        stmt = stmt.where(Prospect.organization_id == organization_id)
+    if review == "undecided":
+        stmt = stmt.where(
+            Prospect.person_id.not_in(
+                select(PersonReview.person_id).where(PersonReview.closed_at.is_(None))
+            )
+        )
+    elif review == "active":
+        stmt = stmt.where(Prospect.person_id.not_in(not_fit_person_ids()))
+    elif review:
+        stmt = stmt.where(
+            Prospect.person_id.in_(
+                select(PersonReview.person_id).where(
+                    PersonReview.closed_at.is_(None), PersonReview.decision == review
+                )
+            )
+        )
     if q:
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(
@@ -72,6 +100,7 @@ def _apply_filters(
                 Prospect.domain.ilike(pattern),
                 Prospect.email_address.ilike(pattern),
                 Prospect.title.ilike(pattern),
+                Prospect.city.ilike(pattern),
             )
         )
     if status:
@@ -151,6 +180,11 @@ def list_prospects(
     contactability: list[str] | None = Query(None),
     missing: list[str] | None = Query(None, description="fields that must be absent"),
     stale: bool | None = Query(None),
+    blocker: Literal["ready", "more_work", "nothing_published", "no_email"] | None = Query(None),
+    review: Literal["undecided", "active", "keep", "research", "not_fit"] | None = Query(
+        None, description="active = everyone except not_fit"
+    ),
+    organization_id: uuid.UUID | None = Query(None),
     sort: str = Query("confidence"),
     order: Literal["asc", "desc"] = Query("desc"),
 ) -> ProspectListResponse:
@@ -161,17 +195,25 @@ def list_prospects(
         q=q, status=status, country=country, buyer_tier=buyer_tier, function=function,
         email_status=email_status, acquisition=acquisition, size_band=size_band,
         source=source, min_confidence=min_confidence, min_icp=min_icp, has_email=has_email,
-        contactability=contactability, missing=missing, stale=stale,
+        contactability=contactability, missing=missing, stale=stale, review=review,
+        organization_id=organization_id,
     )
+    blockers = classify_buyers(db)
+    reviews = open_reviews(db)
 
-    total = db.execute(
-        _apply_filters(select(func.count(Prospect.id)), **filters)
-    ).scalar_one()
+    matching = db.execute(_apply_filters(select(Prospect.person_id), **filters)).scalars().all()
+    by_blocker = tally(blockers[i].group for i in matching if i in blockers)
+    total = by_blocker[blocker] if blocker else len(matching)
 
     column = SORTABLE[sort]
     direction = desc if order == "desc" else asc
+    listing = _apply_filters(select(Prospect), **filters)
+    if blocker:
+        listing = listing.where(
+            Prospect.person_id.in_([i for i, b in blockers.items() if b.group == blocker])
+        )
     rows = db.execute(
-        _apply_filters(select(Prospect), **filters)
+        listing
         .order_by(direction(column).nullslast(), Prospect.id)
         .limit(page.limit)
         .offset(page.offset)
@@ -179,9 +221,29 @@ def list_prospects(
 
     return ProspectListResponse(
         total=total, limit=page.limit, offset=page.offset,
-        items=[ProspectSummary.model_validate(p) for p in rows],
+        items=[summarise(p, blockers, reviews) for p in rows],
         funnel=funnel_counts(db),
+        blockers=by_blocker,
     )
+
+
+def summarise(
+    prospect: Prospect,
+    blockers: dict[uuid.UUID, Blocker],
+    reviews: dict[uuid.UUID, PersonReview],
+) -> ProspectSummary:
+    """The stored row plus the two things computed or decided about it."""
+    out = ProspectSummary.model_validate(prospect)
+    blocker = blockers.get(prospect.person_id)
+    if blocker is not None:
+        out.blocker = blocker.group
+        out.blocker_why = blocker.why
+        out.blocker_next = blocker.next_step
+        out.tried = blocker.tried
+    review = reviews.get(prospect.person_id)
+    if review is not None:
+        out.review = str(review.decision)
+    return out
 
 
 def funnel_counts(db: Session) -> dict[str, int]:
@@ -265,7 +327,7 @@ def get_prospect(prospect_id: uuid.UUID, db: Session = Depends(get_db)) -> Prosp
         ]
 
     return ProspectDetail(
-        **ProspectSummary.model_validate(prospect).model_dump(),
+        **summarise(prospect, classify_buyers(db), open_reviews(db)).model_dump(),
         acceptance_reasons=prospect.acceptance_reasons,
         organization_confidence=prospect.organization_confidence,
         identity_confidence=prospect.identity_confidence,
@@ -319,17 +381,6 @@ def contact_queue(
     if gap:
         diagnoses = [d for d in diagnoses if d.gap.value == gap]
 
-    # Strategy history lives in the evidence row the acquisition job writes, so
-    # the queue shows what was actually attempted rather than what we assume.
-    searches = {
-        str(row.subject_id): (row.value_json or {})
-        for row in session.execute(
-            select(Evidence).where(
-                Evidence.subject_type == "person",
-                Evidence.attribute == "person.contact_search",
-            )
-        ).scalars()
-    }
     counts = dict(
         session.execute(
             select(Evidence.subject_id, func.count(Evidence.id))
@@ -340,7 +391,6 @@ def contact_queue(
 
     items: list[ContactQueueItem] = []
     for diagnosis in diagnoses[:limit]:
-        search = searches.get(str(diagnosis.person_id), {})
         items.append(
             ContactQueueItem(
                 person_id=str(diagnosis.person_id),
@@ -352,8 +402,8 @@ def contact_queue(
                 gap=diagnosis.gap.value,
                 detail=diagnosis.detail,
                 next_action=GAP_REMEDY.get(diagnosis.gap, ""),
-                strategies_attempted=list(search.get("strategies_run") or []),
-                requests_spent=int(search.get("requests_spent") or 0),
+                strategies_attempted=diagnosis.strategies_tried,
+                requests_spent=diagnosis.requests_spent,
                 evidence_count=int(counts.get(diagnosis.person_id, 0)),
                 confidence=round(float(diagnosis.pattern_confidence or 0.0), 2),
                 pages_stored=diagnosis.pages_stored,

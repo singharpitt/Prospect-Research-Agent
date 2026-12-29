@@ -1,10 +1,9 @@
 """Brief endpoints: the operator's control surface for v2 searches.
 
-CRUD over :class:`app.models.brief.Brief`, plus a read of its runs. Every
-flexible field is validated through :mod:`app.core.brief`, so a Brief that the
-API accepts is one the pipeline can run. Execution itself (``POST .../run``)
-is intentionally not wired here: it arrives in Phase 2, and returning 501 now
-lets the UI show the button without pretending a run happened.
+CRUD over :class:`app.models.brief.Brief`, running one, and reading what it
+found. Every flexible field is validated through :mod:`app.core.brief`, so a
+Brief that the API accepts is one the pipeline can run. What counts as a result
+is decided in :mod:`app.core.brief_scope`, which the run counters share.
 
 All routes require the operator token, like the rest of the API.
 """
@@ -14,7 +13,8 @@ from __future__ import annotations
 import csv
 import io
 import uuid
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -24,15 +24,17 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_token
 from app.api.system import _csv_safe
+from app.config import get_settings
 from app.core.brief import BriefValidationError, validate_brief_config
-from app.core.labels import email_label, label_present
+from app.core.brief_run import cancel_waiting_jobs, enqueue_tracking, refresh_counters
+from app.core.brief_scope import brief_results, source_key
+from app.core.search import get_search_backend
 from app.db import get_db
 from app.jobq import enqueue
 from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
-from app.models.evidence import Evidence, Source
-from app.models.organization import Organization
-from app.models.person import Person
-from app.models.prospect import Prospect
+from app.models.base import ProspectStatus
+from app.models.evidence import Source
+from app.models.icp import IcpProfileRow
 
 router = APIRouter(prefix="/api", tags=["briefs"], dependencies=[Depends(require_token)])
 
@@ -123,6 +125,11 @@ def _get_or_404(db: Session, brief_id: uuid.UUID) -> Brief:
     return brief
 
 
+def _check_profile(db: Session, key: str | None) -> None:
+    if key and db.scalar(select(IcpProfileRow.id).where(IcpProfileRow.key == key)) is None:
+        raise HTTPException(400, f"no scoring profile named {key!r}")
+
+
 def _apply_config(brief: Brief, cfg: dict) -> None:
     for key, value in cfg.items():
         setattr(brief, key, value)
@@ -159,6 +166,7 @@ def create_brief(body: BriefIn, db: Session = Depends(get_db)) -> BriefOut:
     except BriefValidationError as exc:
         raise HTTPException(400, str(exc)) from exc
 
+    _check_profile(db, body.icp_profile_key)
     brief = Brief(
         name=body.name,
         status=BriefStatus.DRAFT,
@@ -205,6 +213,8 @@ def update_brief(
             brief.status = BriefStatus(data["status"])
         except ValueError as exc:
             raise HTTPException(400, f"invalid status {data['status']!r}") from exc
+    if "icp_profile_key" in data:
+        _check_profile(db, data["icp_profile_key"])
     for key in ("name", "icp_profile_key", "size_is_hard_gate", "notes"):
         if key in data:
             setattr(brief, key, data[key])
@@ -217,6 +227,11 @@ def update_brief(
 @router.delete("/briefs/{brief_id}")
 def delete_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     brief = _get_or_404(db, brief_id)
+    # The companies and people stay: they are ordinary records now, and other
+    # briefs may share them. Only the brief's own feed is switched off.
+    source = db.scalar(select(Source).where(Source.key == source_key(brief_id)))
+    if source is not None:
+        source.enabled = False
     db.delete(brief)
     db.commit()
     return {"deleted": True, "id": str(brief_id)}
@@ -248,9 +263,26 @@ def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut
     honest record of what happens — its status and counters are filled in by
     the worker, not fabricated here.
     """
-    brief = _get_or_404(db, brief_id)
+    # Locked so two clicks cannot both find no run in progress.
+    brief = db.execute(
+        select(Brief).where(Brief.id == brief_id).with_for_update()
+    ).scalar_one_or_none()
+    if brief is None:
+        raise HTTPException(404, "brief not found")
+    running = db.scalar(
+        select(BriefRun.id).where(
+            BriefRun.brief_id == brief_id, BriefRun.status == BriefRunStatus.RUNNING
+        )
+    )
+    if running is not None:
+        raise HTTPException(409, "this brief is already running")
 
-    run = BriefRun(brief_id=brief.id, status=BriefRunStatus.RUNNING.value)
+    run = BriefRun(
+        brief_id=brief.id, status=BriefRunStatus.RUNNING.value,
+        started_at=datetime.now(timezone.utc),
+    )
+    if brief.status == BriefStatus.DRAFT:
+        brief.status = BriefStatus.ACTIVE
     db.add(run)
     db.flush()
 
@@ -261,37 +293,101 @@ def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut
         priority=70.0,
         dedup_key=f"brief.run:{run.id}",
     )
+    # Queued here rather than by brief.run, so a run whose first job dies is
+    # still noticed and closed.
+    enqueue_tracking(db, run.id)
     db.commit()
     db.refresh(run)
 
     return BriefRunOut.model_validate(run)
 
 
+@router.post("/briefs/{brief_id}/stop", response_model=BriefRunOut)
+def stop_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut:
+    """Stop the run in progress. Work already done is kept."""
+    brief = _get_or_404(db, brief_id)
+    run = db.scalar(
+        select(BriefRun).where(
+            BriefRun.brief_id == brief_id, BriefRun.status == BriefRunStatus.RUNNING
+        ).with_for_update()
+    )
+    if run is None:
+        raise HTTPException(409, "this brief is not running")
+    cancel_waiting_jobs(db, brief, run)
+    refresh_counters(db, brief, run)
+    run.status = BriefRunStatus.CANCELLED
+    run.finished_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(run)
+    return BriefRunOut.model_validate(run)
+
+
+@router.get("/search-status")
+def search_status() -> dict:
+    """Whether web search is connected. Without it a brief needs websites."""
+    name = get_search_backend(get_settings()).name
+    return {"connected": name != "none", "provider": None if name == "none" else name}
+
+
+class BriefCompanyOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    domain: str | None
+    country_code: str | None
+    size: str
+    score: float | None
+    excluded_because: str | None
+    buyers: int
+
+
+class BriefPersonOut(BaseModel):
+    prospect_id: uuid.UUID
+    person_id: uuid.UUID
+    organization_id: uuid.UUID
+    full_name: str
+    title: str | None
+    company_name: str
+    blocker: str
+    fields: dict[str, str]
+
+
+class BriefResultsOut(BaseModel):
+    counts: dict[str, int]
+    left_out: dict[str, int]
+    companies: list[BriefCompanyOut]
+    people: list[BriefPersonOut]
+
+
+@router.get("/briefs/{brief_id}/results", response_model=BriefResultsOut)
+def get_results(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefResultsOut:
+    brief = _get_or_404(db, brief_id)
+    results = brief_results(db, brief)
+    buyers = Counter(p.organization.id for p in results.people)
+    return BriefResultsOut(
+        counts=results.counts, left_out=results.left_out,
+        companies=[
+            BriefCompanyOut(
+                id=c.organization.id, name=c.organization.canonical_name,
+                domain=c.organization.primary_domain,
+                country_code=c.organization.country_code, size=c.size, score=c.score,
+                excluded_because=c.excluded_because, buyers=buyers[c.organization.id],
+            )
+            for c in results.companies
+        ],
+        people=[
+            BriefPersonOut(
+                prospect_id=p.prospect.id, person_id=p.prospect.person_id,
+                organization_id=p.organization.id, full_name=p.prospect.full_name,
+                title=p.prospect.title, company_name=p.organization.canonical_name,
+                blocker=p.blocker,
+                fields={f: p.fields[f][0] for f in brief.wanted_fields if f in p.fields},
+            )
+            for p in results.people
+        ],
+    )
+
+
 # --- Export ---------------------------------------------------------------
-
-#: How each wanted field is pulled from a prospect/person/org and labelled.
-#: Keyed by the WantedField string value. Each entry is (header, getter) where
-#: getter(prospect, person, org) -> (value, provenance_label).
-def _field_extractors():
-    return {
-        "company_email": lambda p, _pe, _o: (p.company_email or "", label_present(p.company_email)),
-        "phone": lambda p, _pe, _o: (p.phone or "", label_present(p.phone)),
-        "linkedin_url": lambda _p, pe, _o: (
-            (pe.linkedin_url if pe else "") or "",
-            label_present(pe.linkedin_url if pe else None),
-        ),
-        "socials": lambda p, _pe, _o: (p.professional_url or "", label_present(p.professional_url)),
-        "person_email": lambda p, _pe, _o: (
-            p.email_address or "",
-            email_label(p.email_address, p.email_status, p.email_acquisition),
-        ),
-        "address": lambda _p, _pe, o: (
-            ((o.headquarters_address if o else "") or "").replace("\n", " "),
-            label_present(o.headquarters_address if o else None),
-        ),
-        "booking_url": lambda p, _pe, _o: (p.booking_url or "", label_present(p.booking_url)),
-    }
-
 
 @router.get("/briefs/{brief_id}/export.csv")
 def export_brief(
@@ -302,71 +398,41 @@ def export_brief(
     """Export a brief's results as CSV: one row per prospect, only the brief's
     wanted fields, each paired with a provenance label (verified/found/guessed).
 
-    Companies are those the brief's own discovery source touched (joined through
-    evidence), so the export reflects exactly what this brief produced. Blank
-    values are kept on purpose — a blank with no label is an honest "not found",
-    which is more useful than omitting the row.
+    The rows are the brief's results as :func:`brief_results` decides them, so
+    the file holds exactly the people the screen shows. Blank values are kept on
+    purpose — a blank with no label is an honest "not found". ``status`` takes
+    prospect statuses, or ``all``.
     """
     brief = _get_or_404(db, brief_id)
-    extractors = _field_extractors()
-    wanted = [f for f in (brief.wanted_fields or []) if f in extractors]
+    results = brief_results(db, brief)
 
-    # Columns: identity, then each wanted field followed by its label column.
     columns = ["company", "domain", "full_name", "title"]
-    for field in wanted:
-        columns.append(field)
-        columns.append(f"{field}_source")
+    for name in brief.wanted_fields or []:
+        columns += [name, f"{name}_source"]
 
-    statuses = [s.strip() for s in status.split(",") if s.strip()]
-
-    source = db.scalar(select(Source).where(Source.key == f"brief:{brief_id}"))
-    org_ids: list[uuid.UUID] = []
-    if source is not None:
-        org_ids = list(
-            db.execute(
-                select(Evidence.organization_id)
-                .where(Evidence.source_id == source.id, Evidence.organization_id.isnot(None))
-                .distinct()
-            ).scalars()
-        )
-
-    prospects: list[Prospect] = []
-    if org_ids:
-        query = select(Prospect).where(Prospect.organization_id.in_(org_ids))
-        if statuses:
-            query = query.where(Prospect.status.in_(statuses))
-        prospects = list(
-            db.execute(query.order_by(Prospect.confidence.desc(), Prospect.full_name)).scalars()
-        )
+    if status.strip() == "all":
+        statuses = {s.value for s in ProspectStatus}
+    else:
+        statuses = {s.strip() for s in status.split(",") if s.strip()}
+        unknown = statuses - {s.value for s in ProspectStatus}
+        if unknown or not statuses:
+            raise HTTPException(422, f"unknown status {sorted(unknown)}")
 
     # A brief is bounded by its company_limit, so the whole export fits in
-    # memory. Build it fully while the request session is still open — a
-    # generator would run after the session closed (see system.py's export).
-    org_cache: dict[uuid.UUID, Organization | None] = {}
-    person_cache: dict[uuid.UUID, Person | None] = {}
-
+    # memory and is built while the request session is still open.
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(columns)
-    for prospect in prospects:
-        if prospect.organization_id not in org_cache:
-            org_cache[prospect.organization_id] = db.get(Organization, prospect.organization_id)
-        org = org_cache[prospect.organization_id]
-        if prospect.person_id not in person_cache:
-            person_cache[prospect.person_id] = db.get(Person, prospect.person_id)
-        person = person_cache[prospect.person_id]
-
-        row = [
-            prospect.company_name,
-            prospect.domain or "",
-            prospect.full_name,
-            prospect.title or "",
+    for row in results.people:
+        if str(row.prospect.status) not in statuses:
+            continue
+        cells = [
+            row.organization.canonical_name, row.organization.primary_domain or "",
+            row.prospect.full_name, row.prospect.title or "",
         ]
-        for field in wanted:
-            value, label = extractors[field](prospect, person, org)
-            row.append(value)
-            row.append(label)
-        writer.writerow([_csv_safe(v) for v in row])
+        for name in brief.wanted_fields or []:
+            cells += row.fields.get(name, ("", ""))
+        writer.writerow([_csv_safe(v) for v in cells])
 
     filename = f"brief-{brief_id}.csv"
     return StreamingResponse(

@@ -112,7 +112,13 @@ class TestAuthenticationFailsClosed:
     def _settings(self, **overrides):
         from app.config import Settings
 
-        base = dict(api_token="", allow_unauthenticated=False, app_env="development")
+        # operator_password is pinned: these tests are about the token path, and
+        # reading it from the environment made them fail on any machine that
+        # has a login configured.
+        base = dict(
+            api_token="", allow_unauthenticated=False, app_env="development",
+            operator_password="",
+        )
         base.update(overrides)
         return Settings(**base)
 

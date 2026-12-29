@@ -11,6 +11,7 @@ from app.sources.base import (  # noqa: F401
     SignalObservation,
     SourceAdapter,
     get_adapter,
+    is_runnable,
     register_adapter,
     registered_adapters,
 )
@@ -18,4 +19,5 @@ from app.sources.base import (  # noqa: F401
 __all__ = [
     "SourceAdapter", "OrgCandidate", "AttributeObservation", "SignalObservation",
     "get_adapter", "register_adapter", "registered_adapters",
+    "is_runnable",
 ]

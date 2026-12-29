@@ -485,6 +485,7 @@ def source_scoreboard(session: Session) -> list[dict[str, Any]]:
     from app.models.organization import Domain, Organization
     from app.models.person import Email, Person
     from app.models.prospect import Prospect
+    from app.sources import is_runnable
 
     sources = session.execute(select(Source).order_by(Source.key)).scalars().all()
 
@@ -577,6 +578,7 @@ def source_scoreboard(session: Session) -> list[dict[str, Any]]:
                 "name": source.name,
                 "kind": str(source.kind),
                 "enabled": source.enabled,
+                "runnable": is_runnable(source.adapter),
                 "trust_score": round(source.trust_score, 3),
                 "records_seen": seen,
                 "organizations_created": organizations,

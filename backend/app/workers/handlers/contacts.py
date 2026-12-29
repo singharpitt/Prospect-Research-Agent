@@ -39,6 +39,7 @@ from app.models.evidence import RawDocument, Source
 from app.models.ops import Job
 from app.models.organization import Organization
 from app.models.person import Email, Person, SuppressionEntry
+from app.models.review import PersonReview
 from app.workers.registry import handler
 
 log = get_logger(__name__)
@@ -149,8 +150,25 @@ def acquire_contact(session: Session, job: Job) -> dict[str, Any]:
             priority=50.0, dedup_key=job_keys.evaluate_organization(organization),
         )
 
+    _close_research_request(session, job.payload.get("review_id"))
+
     log.info("contacts.acquired", **summary)
     return summary
+
+
+def _close_research_request(session: Session, review_id: str | None) -> None:
+    """The operator asked for this search; put the person back in front of them.
+
+    Closed by whether the search *ran*, not by whether it found anything: a
+    fruitless search is also an answer, and leaving the request open would hide
+    the person in a "researching" list that nothing is working on.
+    """
+    if not review_id:
+        return
+    review = session.get(PersonReview, uuid.UUID(str(review_id)))
+    if review is not None and review.closed_at is None:
+        review.closed_at = datetime.now(timezone.utc)
+        review.closed_reason = "researched"
 
 
 def _already_reachable(session: Session, person: Person) -> bool:

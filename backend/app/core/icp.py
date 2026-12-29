@@ -209,6 +209,9 @@ def refresh_profiles_from_db(session) -> dict[str, ICPProfile]:
     from app.models.icp import IcpProfileRow
 
     global _PROFILE_CACHE
+    # Rebuilt from nothing. Starting from the existing cache kept every profile
+    # the operator had deleted alive until the process restarted.
+    _PROFILE_CACHE = None
     profiles: dict[str, ICPProfile] = dict(load_profiles())  # default (+ file)
 
     rows = session.execute(select_icp_rows()).scalars().all()
@@ -223,6 +226,37 @@ def refresh_profiles_from_db(session) -> dict[str, ICPProfile]:
 
     _PROFILE_CACHE = profiles
     return profiles
+
+
+def profile_for(session, key: str | None = None) -> ICPProfile:
+    """The profile as the database holds it now, not as a process cached it.
+
+    The API refreshes its own cache when a profile is edited, but the worker is
+    a different process and never heard about it: scoring kept using the bundled
+    default whatever the operator saved. Reading the row per job costs one
+    indexed lookup and cannot go stale.
+
+    With no key, the row marked as default is used, then the bundled default.
+    """
+    from sqlalchemy import select
+
+    from app.models.icp import IcpProfileRow
+
+    stmt = select(IcpProfileRow)
+    stmt = (
+        stmt.where(IcpProfileRow.key == key) if key
+        else stmt.where(IcpProfileRow.is_default.is_(True)).limit(1)
+    )
+    row = session.execute(stmt).scalar_one_or_none()
+    if row is not None:
+        try:
+            return profile_from_definition(row.definition)
+        except (TypeError, ValueError) as exc:
+            log.error("icp.db_profile_invalid", key=row.key, error=str(exc)[:300])
+    if key and key not in load_profiles():
+        # Named but gone (deleted since). Fall back to the operator's default.
+        return profile_for(session)
+    return get_profile(key or DEFAULT_PROFILE.key)
 
 
 def select_icp_rows():

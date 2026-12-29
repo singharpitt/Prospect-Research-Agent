@@ -256,8 +256,12 @@ def _probe(
         # Observed live: Asana's postings linked gem.com (their recruiting CRM)
         # more often than asana.com, and gem.com verifies perfectly well.
         # Requiring the page to mention the company is what catches that.
-        domain.confidence = 0.9 if corroborated else 0.5
-        status = "verified" if corroborated else "verified_unconfirmed"
+        # Unless the operator said so: a website pasted into a brief is their
+        # statement of which company they mean, and their word is what the page
+        # would otherwise be asked to confirm.
+        asserted = _operator_asserted(source, domain)
+        domain.confidence = 0.9 if corroborated else 0.75 if asserted else 0.5
+        status = "verified" if corroborated or asserted else "verified_unconfirmed"
         _promote_primary(session, organization, domain)
 
     ev.record(
@@ -292,6 +296,12 @@ def _probe(
         http_status=result.status_code, title=(title or "")[:80],
     )
     return {"status": status, "http_status": result.status_code, "title": title}
+
+
+def _operator_asserted(source: Source | None, domain: Domain) -> bool:
+    if source is None:
+        return False
+    return domain.registrable_domain in ((source.config or {}).get("asserted") or [])
 
 
 def _accept_on_dns_alone(

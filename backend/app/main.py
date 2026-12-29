@@ -17,7 +17,16 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import auth, briefs, icp, organizations, prospects, suppressions, system
+from app.api import (
+    auth,
+    briefs,
+    icp,
+    organizations,
+    prospects,
+    reviews,
+    suppressions,
+    system,
+)
 from app.config import get_settings
 from app.logging_setup import configure_logging, get_logger
 
@@ -126,6 +135,7 @@ def create_app() -> FastAPI:
     app.include_router(prospects.router)
     app.include_router(organizations.router)
     app.include_router(suppressions.router)
+    app.include_router(reviews.router)
     app.include_router(briefs.router)
     app.include_router(icp.router)
     app.include_router(auth.router)

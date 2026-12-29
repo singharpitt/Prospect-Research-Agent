@@ -8,7 +8,7 @@ import io
 import pytest
 
 from app.core import evidence as ev
-from app.models.base import SourceKind
+from app.models.base import BuyerTier, SourceKind
 from app.models.brief import Brief, BriefRunStatus
 from app.models.evidence import Source
 from app.models.organization import Organization
@@ -64,11 +64,12 @@ def _setup(db, wanted):
         organization_id=org.id,
     )
     person = Person(organization_id=org.id, full_name="Jane Doe",
-                    normalized_name="jane doe", linkedin_url="https://linkedin.com/in/jane-doe")
+                    normalized_name="jane doe", buyer_tier=BuyerTier.TIER_1,
+                    linkedin_url="https://linkedin.com/in/jane-doe")
     db.add(person)
     db.flush()
     prospect = Prospect(
-        person_id=person.id, organization_id=org.id, full_name="Jane Doe",
+        person_id=person.id, organization_id=org.id, full_name="Jane Doe", title="Founder",
         company_name="Acme", status="accepted",
         email_address="jane@acme.example", email_status="deliverable",
         phone="+911234567890",

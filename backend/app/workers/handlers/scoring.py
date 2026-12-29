@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core import evidence as evidence_store
 from app.core.geography import infer_country, phone_country
-from app.core.icp import get_profile, score_organization
+from app.core.brief_scope import score_for_pipeline
 from app.jobq import enqueue
 from app.logging_setup import get_logger
 from app.models.base import OrgStatus
@@ -51,8 +51,7 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
     inferred = _infer_missing_country(session, organization)
     recovered = _recover_fields_from_stored(session, organization)
 
-    profile = get_profile(job.payload.get("profile_key") or "global_default")
-    result = score_organization(session, organization, profile)
+    result = score_for_pipeline(session, organization, job.payload.get("profile_key"))
     now = datetime.now(timezone.utc)
 
     organization.icp_score = result.score

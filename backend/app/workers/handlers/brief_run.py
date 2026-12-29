@@ -1,5 +1,9 @@
-"""``brief.run`` -- execute a Brief: search the web for candidate companies and
-feed them into the existing discovery pipeline.
+"""``brief.run`` -- execute a Brief: gather candidate companies and feed them
+into the existing discovery pipeline. ``brief.track`` follows it to the end.
+
+Companies come from two places: websites the operator pasted into the brief,
+which cost nothing and need no search service, and web search when one is
+connected.
 
 The handler does the brief-specific part only — expand the brief into queries,
 call the (pluggable, budget-governed) search backend, and turn hits into
@@ -8,8 +12,8 @@ a per-brief ``web.domain_list`` source. From there a brief's companies verify,
 score against the brief's ICP, and grow buyers and contacts exactly like any
 other discovered company; nothing downstream has to know a brief was involved.
 
-At ₹0 with no search backend configured the run still completes cleanly: it
-issues no paid calls, finds no domains, and records that honestly.
+With neither pasted websites nor a search service there is nothing to read, and
+the run fails saying exactly that rather than succeeding with nothing.
 """
 
 from __future__ import annotations
@@ -24,6 +28,12 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.core.brief_queries import build_queries
+from app.core.brief_run import (
+    enqueue_tracking,
+    finish,
+    own_failure,
+    refresh_counters,
+)
 from app.core.budget import BudgetExceeded, BudgetLedger
 from app.core.domain_inference import is_plausible_company_domain
 from app.core.normalize import normalize_hostname, registrable_domain
@@ -37,6 +47,11 @@ from app.models.ops import Job
 from app.workers.registry import handler
 
 log = get_logger(__name__)
+
+NOTHING_TO_READ = (
+    "There is nothing to read. Paste company websites into the brief, "
+    "or connect a web search service."
+)
 
 
 def _candidate_domains(results, limit: int) -> list[str]:
@@ -63,7 +78,9 @@ def _candidate_domains(results, limit: int) -> list[str]:
     return out
 
 
-def _brief_source(session: Session, brief: Brief, domains: list[str]) -> Source:
+def _brief_source(
+    session: Session, brief: Brief, domains: list[str], pasted: list[str]
+) -> Source:
     """Upsert the per-brief domain-list source that carries the found domains."""
     key = f"brief:{brief.id}"
     source = session.scalar(select(Source).where(Source.key == key))
@@ -76,7 +93,11 @@ def _brief_source(session: Session, brief: Brief, domains: list[str]) -> Source:
             enabled=True,
         )
         session.add(source)
-    source.config = {"domains": domains}
+    source.name = f"Brief: {brief.name}"
+    # `asserted` marks the operator's own entries: verification takes their word
+    # for which company a website belongs to, and a search hit's word is worth
+    # nothing of the kind.
+    source.config = {"domains": domains, "asserted": pasted}
     source.enabled = True
     session.flush()
     return source
@@ -95,11 +116,13 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
     if brief is None:
         raise ValueError(f"brief {run.brief_id} not found")
 
+    if run.status != BriefRunStatus.RUNNING:
+        return {"skipped": f"run is {run.status}"}
+
     settings = get_settings()
     backend = get_search_backend(settings)
     ledger = BudgetLedger(float(brief.budget_cap or 0))
 
-    run.status = BriefRunStatus.RUNNING.value
     run.started_at = run.started_at or datetime.now(timezone.utc)
     session.flush()
 
@@ -107,16 +130,30 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
         settings.search_max_queries_per_run,
         max(1, int(brief.company_limit or 1)),
     )
-    queries = build_queries(brief, max_queries=max_queries)
+    filters = brief.company_filters or {}
+    company_limit = max(1, int(brief.company_limit or 1))
+    all_pasted = list(filters.get("websites") or [])
+    pasted = all_pasted[:company_limit]
+
+    # Someone who pasted websites and named no keyword wants those websites, not
+    # those plus whatever "companies in India" returns.
+    searching = backend.name != "none" and bool(filters.get("keywords") or not pasted)
+    queries = build_queries(brief, max_queries=max_queries) if searching else []
+
+    if backend.name == "none" and not pasted:
+        finish(run, BriefRunStatus.FAILED, NOTHING_TO_READ)
+        run.counters = {"backend": "none", "domains_found": 0}
+        return {**run.counters, "error": NOTHING_TO_READ}
 
     queries_run = 0
     results_seen = 0
     budget_stopped = False
-    domains: list[str] = []
-    seen_domains: set[str] = set()
-    company_limit = max(1, int(brief.company_limit or 1))
+    domains: list[str] = list(pasted)
+    seen_domains: set[str] = set(pasted)
 
     for query in queries:
+        if len(domains) >= company_limit:
+            break
         if not ledger.can_afford(backend.cost_per_query):
             budget_stopped = True
             break
@@ -132,12 +169,15 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
             if domain not in seen_domains:
                 seen_domains.add(domain)
                 domains.append(domain)
-        if len(domains) >= company_limit:
-            domains = domains[:company_limit]
-            break
+    domains = domains[:company_limit]
+
+    # The search may have taken a while; the operator can have stopped the run.
+    session.refresh(run, attribute_names=["status"])
+    if run.status != BriefRunStatus.RUNNING:
+        return {"skipped": f"run is {run.status}"}
 
     if domains:
-        source = _brief_source(session, brief, domains)
+        source = _brief_source(session, brief, domains, pasted)
         enqueue(
             session,
             "source.discover",
@@ -146,28 +186,51 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
             dedup_key=f"source.discover:brief:{brief.id}:{run.id}",
         )
 
-    run.status = BriefRunStatus.SUCCEEDED.value
-    run.finished_at = datetime.now(timezone.utc)
     run.budget_spent = ledger.spent
     run.counters = {
         "backend": backend.name,
+        "websites_pasted": len(pasted),
+        "websites_over_limit": len(all_pasted) - len(pasted),
         "queries_built": len(queries),
         "queries_run": queries_run,
         "results_seen": results_seen,
         "domains_found": len(domains),
         "budget_stopped": budget_stopped,
-        "note": (
-            "no search backend configured; configure search_provider to discover"
-            if backend.name == "none"
-            else None
-        ),
     }
+    if domains:
+        enqueue_tracking(session, run.id)
+    else:
+        # Nothing was handed over, so there is nothing to follow.
+        finish(run, BriefRunStatus.SUCCEEDED)
     session.flush()
 
     log.info(
-        "brief.run_completed",
+        "brief.run_handed_over",
         brief=str(brief.id), backend=backend.name,
         queries_run=queries_run, domains_found=len(domains),
         budget_spent=ledger.spent, budget_stopped=budget_stopped,
     )
     return dict(run.counters)
+
+
+@handler("brief.track")
+def track_brief(session: Session, job: Job) -> dict[str, Any]:
+    """Recount a running brief, and close it when no work is left."""
+    run_id = uuid.UUID(str(job.payload["brief_run_id"]))
+    run = session.execute(
+        select(BriefRun).where(BriefRun.id == run_id).with_for_update()
+    ).scalar_one_or_none()
+    if run is None or run.status != BriefRunStatus.RUNNING:
+        return {"skipped": "run is over"}
+    brief = session.get(Brief, run.brief_id)
+
+    failure = own_failure(session, brief, run)
+    due = refresh_counters(session, brief, run)
+    if failure:
+        finish(run, BriefRunStatus.FAILED, failure[:2000])
+    elif due == 0:
+        finish(run, BriefRunStatus.SUCCEEDED)
+        log.info("brief.run_finished", brief=str(brief.id), **run.counters)
+    else:
+        enqueue_tracking(session, run.id)
+    return {"status": str(run.status), "jobs_waiting": due}

@@ -206,3 +206,12 @@ def get_adapter(session: Session, source: Source) -> SourceAdapter:
 
 def registered_adapters() -> dict[str, type[SourceAdapter]]:
     return dict(_REGISTRY)
+
+
+def is_runnable(adapter: str | None) -> bool:
+    """Whether a discovery run could do anything with this adapter name.
+
+    Some sources exist only so evidence can say where it came from. They are
+    real rows with real trust scores and nothing to execute.
+    """
+    return adapter in _REGISTRY

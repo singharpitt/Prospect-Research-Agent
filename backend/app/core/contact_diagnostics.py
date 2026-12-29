@@ -108,6 +108,9 @@ class BuyerDiagnosis:
     pattern_confidence: float = 0.0
     profile_url: str | None = None
     linkedin_url: str | None = None
+    #: What the contact search already ran for this person, in order.
+    strategies_tried: list[str] = field(default_factory=list)
+    requests_spent: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -140,7 +143,10 @@ class _OrgCache:
     buyer made the queue endpoint scale with people rather than with companies.
     """
 
-    __slots__ = ("session", "_orgs", "_emails", "_pages", "_profiles", "_person_emails")
+    __slots__ = (
+        "session", "_orgs", "_emails", "_pages", "_profiles", "_person_emails",
+        "_bulk", "_searches", "_employment",
+    )
 
     def __init__(self, session: Session):
         self.session = session
@@ -152,6 +158,76 @@ class _OrgCache:
         #: single-person diagnosis still falls back to a targeted query rather
         #: than reading the whole table.
         self._person_emails: dict[Any, list[Email]] | None = None
+        #: True once every table below was read whole. A miss then means "there
+        #: is none", not "go and look".
+        self._bulk = False
+        self._searches: dict[Any, Evidence] = {}
+        self._employment: dict[Any, list[Evidence]] = {}
+
+    def preload(self) -> None:
+        """Read everything a full-corpus diagnosis needs in a handful of queries.
+
+        The list, home and company screens all need every buyer's blocker at
+        once. Asking per person cost two evidence queries each, which is
+        seconds of latency on a page that is opened constantly.
+        """
+        self.preload_person_emails()
+        self._orgs = {
+            o.id: o for o in self.session.execute(select(Organization)).scalars()
+        }
+        for email in self.session.execute(select(Email)).scalars():
+            self._emails.setdefault(email.organization_id, []).append(email)
+        self._pages = dict(
+            self.session.execute(
+                select(RawDocument.organization_id, func.count(RawDocument.id))
+                .where(RawDocument.organization_id.is_not(None))
+                .group_by(RawDocument.organization_id)
+            ).all()
+        )
+        self._profiles = {
+            p.domain: p
+            for p in self.session.execute(select(DomainEmailProfile)).scalars()
+        }
+        for row in self.session.execute(
+            select(Evidence)
+            .where(
+                Evidence.subject_type == "person",
+                Evidence.attribute.in_(["person.contact_search", "person.employment"]),
+            )
+            .order_by(Evidence.observed_at.asc())
+        ).scalars():
+            if row.attribute == "person.contact_search":
+                self._searches[row.subject_id] = row  # the newest wins
+            else:
+                self._employment.setdefault(row.subject_id, []).append(row)
+        self._bulk = True
+
+    def employment(self, person_id) -> list[Evidence]:
+        if self._bulk:
+            return self._employment.get(person_id, [])
+        return list(
+            self.session.execute(
+                select(Evidence).where(
+                    Evidence.subject_type == "person",
+                    Evidence.subject_id == person_id,
+                    Evidence.attribute == "person.employment",
+                )
+            ).scalars()
+        )
+
+    def search(self, person_id) -> Evidence | None:
+        if self._bulk:
+            return self._searches.get(person_id)
+        return self.session.execute(
+            select(Evidence)
+            .where(
+                Evidence.subject_type == "person",
+                Evidence.subject_id == person_id,
+                Evidence.attribute == "person.contact_search",
+            )
+            .order_by(Evidence.observed_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
 
     def preload_person_emails(self) -> None:
         rows: dict[Any, list[Email]] = {}
@@ -171,11 +247,13 @@ class _OrgCache:
         )
 
     def organization(self, organization_id):
-        if organization_id not in self._orgs:
+        if organization_id not in self._orgs and not self._bulk:
             self._orgs[organization_id] = self.session.get(Organization, organization_id)
-        return self._orgs[organization_id]
+        return self._orgs.get(organization_id)
 
     def emails(self, organization_id) -> list[Email]:
+        if self._bulk:
+            return self._emails.get(organization_id, [])
         if organization_id not in self._emails:
             self._emails[organization_id] = list(
                 self.session.execute(
@@ -185,6 +263,8 @@ class _OrgCache:
         return self._emails[organization_id]
 
     def pages(self, organization_id) -> int:
+        if self._bulk:
+            return self._pages.get(organization_id, 0)
         if organization_id not in self._pages:
             self._pages[organization_id] = self.session.execute(
                 select(func.count(RawDocument.id)).where(
@@ -196,6 +276,8 @@ class _OrgCache:
     def profile(self, domain: str | None):
         if not domain:
             return None
+        if self._bulk:
+            return self._profiles.get(domain)
         if domain not in self._profiles:
             self._profiles[domain] = self.session.execute(
                 select(DomainEmailProfile).where(DomainEmailProfile.domain == domain)
@@ -221,15 +303,12 @@ def diagnose_buyer(
     # A team card often links to the person's own page; the extractor records
     # it even when nothing has fetched it yet.
     profile_url = None
-    for evidence in session.execute(
-        select(Evidence).where(
-            Evidence.subject_type == "person",
-            Evidence.subject_id == person.id,
-            Evidence.attribute == "person.employment",
-        )
-    ).scalars().all():
+    for evidence in cache.employment(person.id):
         if evidence.value_json:
             profile_url = evidence.value_json.get("profile_url") or profile_url
+
+    search = cache.search(person.id)
+    searched = (search.value_json or {}) if search else {}
 
     base = dict(
         person_id=person.id,
@@ -247,6 +326,8 @@ def diagnose_buyer(
         pattern_confidence=profile.pattern_confidence if profile else 0.0,
         profile_url=profile_url,
         linkedin_url=person.linkedin_url,
+        strategies_tried=list(searched.get("strategies_run") or []),
+        requests_spent=int(searched.get("requests_spent") or 0),
     )
 
     usable = [
@@ -272,21 +353,7 @@ def diagnose_buyer(
         )
 
     # Did the waterfall actually run to exhaustion for this person?
-    search = session.execute(
-        select(Evidence)
-        .where(
-            Evidence.subject_type == "person",
-            Evidence.subject_id == person.id,
-            Evidence.attribute == "person.contact_search",
-        )
-        .order_by(Evidence.observed_at.desc())
-        .limit(1)
-    ).scalar_one_or_none()
-
-    exhausted = False
-    if search and search.value_json:
-        ran = set(search.value_json.get("strategies_run") or [])
-        exhausted = EXHAUSTIVE_STRATEGIES <= ran
+    exhausted = EXHAUSTIVE_STRATEGIES <= set(searched.get("strategies_run") or [])
 
     if profile and profile.has_mx is False:
         return BuyerDiagnosis(
@@ -392,7 +459,7 @@ def diagnose_all(session: Session, *, only_unreachable: bool = True) -> list[Buy
         )
     people = session.execute(stmt).scalars().unique().all()
     cache = _OrgCache(session)
-    cache.preload_person_emails()
+    cache.preload()
     return [diagnose_buyer(session, person, cache=cache) for person in people]
 
 

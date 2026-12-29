@@ -51,6 +51,7 @@ from app.extraction.people import (
     extract_people_with_stats,
     find_team_page_urls,
 )
+from app.core.brief_scope import role_matches, wanted_roles
 from app.jobq import enqueue
 from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
@@ -69,6 +70,8 @@ log = get_logger(__name__)
 CONTACT_VERSION = "1"
 
 MAX_TEAM_PAGES = 2
+#: People one brief's roles may add beyond the size policy, per company.
+MAX_ROLE_RESTORES = 10
 # One contact page is almost always enough; companies do not spread a
 # switchboard number across several.
 MAX_CONTACT_PAGES = 1
@@ -240,6 +243,9 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
     _store_contact_details(session, organization, source, contact)
 
     kept, rejected = select_buyers(candidates, policy)
+    kept, rejected = _restore_wanted_roles(
+        kept, rejected, wanted_roles(session, organization.id)
+    )
 
     stored = 0
     for candidate in kept:
@@ -336,6 +342,34 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         "rejected": len(rejected),
         "policy": policy.band,
     }
+
+
+def _restore_wanted_roles(
+    kept: list[BuyerCandidate], rejected: list[BuyerCandidate], roles: list[str]
+) -> tuple[list[BuyerCandidate], list[BuyerCandidate]]:
+    """Put back people the size policy dropped but a brief asked for by role.
+
+    The policy is a guess at who matters in a company this size. A brief that
+    names a role has been told. Someone with no buying authority stays out
+    either way: acceptance could never pass them.
+    """
+    if not roles:
+        return kept, rejected
+    names = {c.full_name.strip().lower() for c in kept}
+    still_rejected = []
+    restored = []
+    for candidate in rejected:
+        name = candidate.full_name.strip().lower()
+        if (
+            name and name not in names and len(restored) < MAX_ROLE_RESTORES
+            and candidate.classification.is_buyer
+            and role_matches(candidate.title, roles)
+        ):
+            names.add(name)
+            restored.append(candidate)
+        else:
+            still_rejected.append(candidate)
+    return kept + restored, still_rejected
 
 
 def _absorb_stored_documents(

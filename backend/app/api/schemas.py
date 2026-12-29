@@ -107,6 +107,10 @@ class OrganizationSummary(ORMModel):
     buyer_count: int = 0
     evidence_count: int = 0
     top_signal: str | None = None
+    #: Buyers per blocker group, so a company row says whether it is workable.
+    buyers_by_blocker: dict[str, int] = Field(default_factory=dict)
+    #: Which scoring rule turned the company away, in plain words.
+    rejected_because: str | None = None
     phone: str | None = None
     contact_email: str | None = None
     first_seen_at: datetime | None = None
@@ -182,6 +186,15 @@ class ProspectSummary(ORMModel):
     last_verified_at: datetime | None = None
     refresh_due_at: datetime | None = None
 
+    #: ready | more_work | nothing_published | no_email; None when suppressed.
+    blocker: str | None = None
+    blocker_why: str | None = None
+    blocker_next: str | None = None
+    #: Searches already run for this person, in order.
+    tried: list[str] = Field(default_factory=list)
+    #: The operator's standing decision: keep | research | not_fit.
+    review: str | None = None
+
 
 class ProspectDetail(ProspectSummary):
     """Everything needed to follow the chain from person to evidence."""
@@ -217,6 +230,9 @@ class ProspectListResponse(Paginated):
     #: The real business funnel, returned alongside the page so the UI can show
     #: where prospects are being lost without a second request.
     funnel: dict[str, int] = Field(default_factory=dict)
+    #: People per blocker group under the same filters, ignoring the blocker
+    #: filter itself — what each tab would show if it were opened.
+    blockers: dict[str, int] = Field(default_factory=dict)
 
 
 class EvidenceListResponse(Paginated):
@@ -228,6 +244,9 @@ class SourceOut(BaseModel):
     name: str
     kind: str
     enabled: bool
+    #: False for a source that only labels where evidence came from. It has no
+    #: discovery adapter, so there is nothing to run.
+    runnable: bool = True
     trust_score: float
     records_seen: int
     organizations_created: int
@@ -319,6 +338,26 @@ class ContactQueueResponse(BaseModel):
     total: int
     #: Counts per gap, most common first.
     gaps: list[dict] = []
+
+
+class JobOut(ORMModel):
+    id: uuid.UUID
+    job_type: str
+    status: str
+    attempts: int
+    max_attempts: int
+    last_error: str | None = None
+    target_host: str | None = None
+    created_at: datetime
+    finished_at: datetime | None = None
+    #: The company or person the job was about, when it named one.
+    subject: str | None = None
+
+
+class JobListResponse(BaseModel):
+    total: int
+    counts: dict[str, int] = Field(default_factory=dict)
+    items: list[JobOut] = Field(default_factory=list)
 
 
 class DashboardStats(BaseModel):
