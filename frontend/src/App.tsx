@@ -1,44 +1,28 @@
-import { NavLink, Route, Routes, useLocation } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
 
-import { api, type DashboardStats } from "./lib/api";
-import { num } from "./lib/format";
 import { useAuth } from "./lib/auth";
-import Overview from "./pages/Overview";
 import Briefs from "./pages/Briefs";
-import Icp from "./pages/Icp";
+import Companies from "./pages/Companies";
+import Company from "./pages/Company";
+import Home from "./pages/Home";
 import Login from "./pages/Login";
-import Prospects from "./pages/Prospects";
-import Organizations from "./pages/Organizations";
-import ProspectDetail from "./pages/ProspectDetail";
-import OrganizationDetail from "./pages/OrganizationDetail";
-import Sources from "./pages/Sources";
-import CrawlHealth from "./pages/CrawlHealth";
-import DataQuality from "./pages/DataQuality";
-import ContactQueue from "./pages/ContactQueue";
+import People from "./pages/People";
+import Review from "./pages/Review";
+import Scoring from "./pages/Scoring";
+import System from "./pages/System";
 
-const TITLES: Record<string, string> = {
-  "/": "Overview",
-  "/briefs": "Briefs",
-  "/prospects": "Prospects",
-  "/organizations": "Companies",
-  "/contact-queue": "Contact queue",
-  "/icp": "ICP profiles",
-  "/sources": "Sources",
-  "/crawl": "Crawl health",
-  "/quality": "Data quality",
-};
+const NAV: [to: string, label: string][] = [
+  ["/", "Home"], ["/review", "Review"], ["/people", "People"], ["/companies", "Companies"],
+  ["/briefs", "Briefs"], ["/scoring", "Scoring"], ["/system", "System"],
+];
 
-type Density = "comfortable" | "compact";
 type Theme = "system" | "light" | "dark";
 
 /**
- * Theme has three states, not two. "System" follows the OS and stamps no
- * attribute, letting the prefers-color-scheme rules apply; an explicit choice
- * stamps data-theme and wins in both directions. Without the third state a
- * user whose OS is dark cannot express "light here, please" without their
- * choice silently reverting.
+ * Theme has three states, not two. "System" stamps no attribute and lets the
+ * prefers-color-scheme rules apply; an explicit choice wins in both
+ * directions. Storage access is guarded because a private window can throw.
  */
 function useTheme(): [Theme, (next: Theme) => void] {
   const [theme, setTheme] = useState<Theme>(() => {
@@ -49,7 +33,6 @@ function useTheme(): [Theme, (next: Theme) => void] {
       return "system";
     }
   });
-
   useEffect(() => {
     const root = document.documentElement;
     if (theme === "system") root.removeAttribute("data-theme");
@@ -57,209 +40,85 @@ function useTheme(): [Theme, (next: Theme) => void] {
     try {
       localStorage.setItem("pra.theme", theme);
     } catch {
-      /* preference simply does not persist */
+      /* the preference simply does not persist */
     }
   }, [theme]);
-
   return [theme, setTheme];
 }
 
-/**
- * Density is a per-viewer preference, so it lives in localStorage rather than
- * on the server. Every access is guarded: a private window or a browser with
- * site data blocked throws on read, and the interface must still render.
- */
-function useDensity(): [Density, (next: Density) => void] {
-  const [density, setDensity] = useState<Density>(() => {
-    try {
-      const stored = localStorage.getItem("pra.density");
-      return stored === "compact" ? "compact" : "comfortable";
-    } catch {
-      return "comfortable";
-    }
-  });
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-density", density);
-    try {
-      localStorage.setItem("pra.density", density);
-    } catch {
-      /* preference simply does not persist; not worth surfacing */
-    }
-  }, [density]);
-
-  return [density, setDensity];
+/** Old addresses keep working: bookmarks and the CSV both carry them. */
+function Moved({ to }: { to: string }) {
+  const { id } = useParams();
+  const { search } = useLocation();
+  return <Navigate to={(id ? `${to}/${id}` : to) + search} replace />;
 }
 
 export default function App() {
-  const location = useLocation();
-  const [navOpen, setNavOpen] = useState(false);
-  const [density, setDensity] = useDensity();
   const [theme, setTheme] = useTheme();
-  const { loading: authLoading, loginEnabled, authenticated, logout } = useAuth();
+  const { pathname } = useLocation();
+  const { loading, loginEnabled, authenticated, logout } = useAuth();
+  const section = NAV.find(([to]) => to !== "/" && pathname.startsWith(to))?.[1] ?? "Home";
 
-  // Close the mobile drawer on navigation; leaving it open over the new page
-  // is the classic small-screen annoyance.
-  useEffect(() => setNavOpen(false), [location.pathname]);
+  useEffect(() => {
+    document.title = `${section} · Prospect Research`;
+    window.scrollTo(0, 0);
+    // On a phone the menu is one scrolling line; keep the current page in it.
+    document.querySelector(".nav a.active")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [section, authenticated, loading]);
 
-  const stats = useQuery({
-    queryKey: ["stats"],
-    queryFn: () => api.get<DashboardStats>("/api/stats"),
-    refetchInterval: 15_000,
-  });
-
-  const queueDepth =
-    stats.data?.queue.reduce((sum, q) => sum + q.pending + q.running, 0) ?? 0;
-  const problems =
-    (stats.data?.hosts_banned ?? 0) + (stats.data?.merge_reviews_pending ?? 0);
-
-  const title =
-    TITLES[location.pathname] ??
-    (location.pathname.startsWith("/organizations")
-      ? "Company"
-      : location.pathname.startsWith("/prospects")
-        ? "Prospect"
-        : "");
-
-  if (authLoading) return <div className="app-boot">Loading…</div>;
+  if (loading) return <p className="app state" role="status">Loading…</p>;
   if (loginEnabled && !authenticated) return <Login />;
 
   return (
     <div className="app">
-      <aside className={`sidebar${navOpen ? " open" : ""}`}>
-        <div className="brand">
-          <span
-            className={`dot${stats.isError ? " stale" : ""}`}
-            title={stats.isError ? "API unreachable" : "API healthy"}
-          />
-          Prospect Research
-        </div>
-        <nav className="nav">
-          <div className="nav-label">Data</div>
-          <NavLink to="/" end>
-            Overview
-          </NavLink>
-          <NavLink to="/briefs">Briefs</NavLink>
-          <NavLink to="/prospects">
-            Prospects
-            <span className="count">{num(stats.data?.prospects_accepted ?? 0)}</span>
-          </NavLink>
-          <NavLink to="/organizations">
-            Companies
-            <span className="count">{num(stats.data?.organizations_qualified)}</span>
-          </NavLink>
-
-          <NavLink to="/contact-queue">
-            Contact queue
-            <span className="count">
-              {num((stats.data?.buyers_total ?? 0) - (stats.data?.usable_contacts ?? 0))}
-            </span>
-          </NavLink>
-
-          <div className="nav-label">Configure</div>
-          <NavLink to="/icp">ICP profiles</NavLink>
-
-          <div className="nav-label">Operations</div>
-          <NavLink to="/sources">Sources</NavLink>
-          <NavLink to="/crawl">
-            Crawl health
-            {stats.data?.hosts_banned ? (
-              <span className="count">{stats.data.hosts_banned} banned</span>
-            ) : null}
-          </NavLink>
-          <NavLink to="/quality">
-            Data quality
-            {stats.data?.merge_reviews_pending ? (
-              <span className="count">{stats.data.merge_reviews_pending}</span>
-            ) : null}
-          </NavLink>
+      <a className="skip" href="#main">Skip to content</a>
+      <header className="top">
+        <NavLink to="/" className="brand">Prospect Research</NavLink>
+        <nav className="nav" aria-label="Main">
+          {NAV.map(([to, label]) => (
+            <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>
+          ))}
         </nav>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <button
-            className="nav-toggle"
-            onClick={() => setNavOpen((v) => !v)}
-            aria-label="Toggle navigation"
-          >
-            ☰
-          </button>
-          <h1>{title}</h1>
-          <div className="spacer" />
-          <div className="meta">
-            {queueDepth > 0 ? `${num(queueDepth)} jobs in flight · ` : ""}
-            {problems > 0 ? `${num(problems)} needing attention` : "no alerts"}
-          </div>
-          <div className="density">
-            <div className="seg" role="group" aria-label="Row density">
-              <button
-                aria-pressed={density === "comfortable"}
-                onClick={() => setDensity("comfortable")}
-                title="Larger rows, easier to read"
-              >
-                Comfortable
-              </button>
-              <button
-                aria-pressed={density === "compact"}
-                onClick={() => setDensity("compact")}
-                title="Smaller rows, more of them on screen"
-              >
-                Compact
-              </button>
-            </div>
-
-            <div className="seg" role="group" aria-label="Colour theme">
-              <button
-                aria-pressed={theme === "light"}
-                onClick={() => setTheme("light")}
-                title="Always light"
-              >
-                Light
-              </button>
-              <button
-                aria-pressed={theme === "dark"}
-                onClick={() => setTheme("dark")}
-                title="Always dark"
-              >
-                Dark
-              </button>
-              <button
-                aria-pressed={theme === "system"}
-                onClick={() => setTheme("system")}
-                title="Follow the operating system setting"
-              >
-                Auto
-              </button>
-            </div>
-
-            {loginEnabled ? (
-              <button className="btn logout" onClick={() => void logout()} title="Sign out">
-                Sign out
-              </button>
-            ) : null}
-          </div>
-        </header>
-
-        <div className="content">
-          <Routes>
-            <Route path="/" element={<Overview />} />
-            <Route path="/briefs" element={<Briefs />} />
-            <Route path="/icp" element={<Icp />} />
-            <Route path="/prospects" element={<Prospects />} />
-            <Route path="/organizations" element={<Organizations />} />
-            <Route path="/prospects/:id" element={<ProspectDetail />} />
-            <Route path="/organizations/:id" element={<OrganizationDetail />} />
-            <Route path="/contact-queue" element={<ContactQueue />} />
-            <Route path="/sources" element={<Sources />} />
-            <Route path="/crawl" element={<CrawlHealth />} />
-            <Route path="/quality" element={<DataQuality />} />
-            <Route
-              path="*"
-              element={<div className="empty">Nothing here.</div>}
-            />
-          </Routes>
+        <div className="tools">
+          <label>
+            <span className="sr">Color theme</span>
+            <select value={theme} onChange={(e) => setTheme(e.target.value as Theme)}>
+              <option value="system">Auto theme</option>
+              <option value="light">Light theme</option>
+              <option value="dark">Dark theme</option>
+            </select>
+          </label>
+          {loginEnabled ? (
+            <button className="text-btn" style={{ padding: 0 }} onClick={() => void logout()}>
+              Sign out
+            </button>
+          ) : null}
         </div>
+      </header>
+      <main id="main">
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/review" element={<Review />} />
+          <Route path="/review/:id" element={<Review />} />
+          <Route path="/people" element={<People />} />
+          <Route path="/companies" element={<Companies />} />
+          <Route path="/companies/:id" element={<Company />} />
+          <Route path="/briefs" element={<Briefs />} />
+          <Route path="/briefs/:id" element={<Briefs />} />
+          <Route path="/scoring" element={<Scoring />} />
+          <Route path="/system" element={<System />} />
+          <Route path="/system/:tab" element={<System />} />
+          <Route path="/prospects" element={<Moved to="/people" />} />
+          <Route path="/prospects/:id" element={<Moved to="/review" />} />
+          <Route path="/organizations" element={<Moved to="/companies" />} />
+          <Route path="/organizations/:id" element={<Moved to="/companies" />} />
+          <Route path="/contact-queue" element={<Navigate to="/review?group=more_work" replace />} />
+          <Route path="/icp" element={<Moved to="/scoring" />} />
+          <Route path="/sources" element={<Navigate to="/system/sources" replace />} />
+          <Route path="/crawl" element={<Navigate to="/system/crawling" replace />} />
+          <Route path="/quality" element={<Navigate to="/system/duplicates" replace />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
       </main>
     </div>
   );

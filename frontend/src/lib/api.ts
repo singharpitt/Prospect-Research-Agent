@@ -33,6 +33,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const body = await response.json();
       if (typeof body?.detail === "string") detail = body.detail;
+      // FastAPI reports a malformed field as a list; the first is enough to act on.
+      else if (typeof body?.detail?.[0]?.msg === "string") detail = body.detail[0].msg;
     } catch {
       /* a non-JSON error body is not itself an error worth reporting */
     }
@@ -61,6 +63,27 @@ export const api = {
 
 // --- Types (mirroring app/api/schemas.py) ---------------------------------
 
+export type BlockerGroup = "ready" | "more_work" | "nothing_published" | "no_email";
+export type Decision = "keep" | "research" | "not_fit";
+
+export interface BlockerSummary {
+  /** Everyone found, including people marked not a fit. */
+  found: number;
+  /** Everyone in the four groups. */
+  total: number;
+  groups: Record<BlockerGroup, number>;
+  undecided: Record<BlockerGroup, number>;
+  decisions: Record<Decision, number>;
+}
+
+export interface Review {
+  id: string;
+  person_id: string;
+  prospect_id: string | null;
+  full_name: string;
+  decision: Decision;
+}
+
 export type OrgStatus =
   | "discovered" | "enriching" | "qualified" | "active"
   | "dormant" | "archived" | "rejected" | "merged";
@@ -79,6 +102,8 @@ export interface OrganizationSummary {
   buyer_count: number;
   evidence_count: number;
   top_signal: string | null;
+  buyers_by_blocker: Record<BlockerGroup, number>;
+  rejected_because: string | null;
   phone: string | null;
   contact_email: string | null;
   first_seen_at: string | null;
@@ -200,7 +225,7 @@ export interface EvidenceOut {
 }
 
 export type ProspectStatus =
-  | "pending" | "accepted" | "missing_contact"
+  | "pending" | "accepted" | "company_contact_only" | "missing_contact"
   | "insufficient_evidence" | "rejected" | "suppressed";
 
 export interface ProspectSummary {
@@ -241,6 +266,11 @@ export interface ProspectSummary {
   last_evaluated_at: string | null;
   last_verified_at: string | null;
   refresh_due_at: string | null;
+  blocker: BlockerGroup | null;
+  blocker_why: string | null;
+  blocker_next: string | null;
+  tried: string[];
+  review: Decision | null;
 }
 
 export interface AcceptanceCriterion {
@@ -305,6 +335,7 @@ export interface ProspectListResponse {
   offset: number;
   items: ProspectSummary[];
   funnel: Record<string, number>;
+  blockers: Record<BlockerGroup, number>;
 }
 
 export interface Paginated<T> {
@@ -382,29 +413,30 @@ export interface CoverageReport {
   no_contact_pct: number;
 }
 
-export interface ContactQueueItem {
-  person_id: string;
-  full_name: string;
-  title: string | null;
-  buyer_tier: string;
-  organization: string;
-  domain: string | null;
-  gap: string;
-  detail: string;
-  next_action: string;
-  strategies_attempted: string[];
-  requests_spent: number;
-  evidence_count: number;
-  confidence: number;
-  pages_stored: number;
-  profile_url: string | null;
-  linkedin_url: string | null;
+export interface JobOut {
+  id: string;
+  job_type: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  subject: string | null;
+  created_at: string;
+  finished_at: string | null;
 }
 
-export interface ContactQueueResponse {
-  items: ContactQueueItem[];
+export interface JobList {
   total: number;
-  gaps: { gap: string; count: number; share: number; remedy?: string }[];
+  counts: Record<string, number>;
+  items: JobOut[];
+}
+
+export interface Suppression {
+  id: string;
+  entry_type: "email" | "domain" | "organization" | "person";
+  value_normalized: string;
+  reason: string | null;
+  created_at: string;
 }
 
 export interface SourceOut {
@@ -412,6 +444,8 @@ export interface SourceOut {
   name: string;
   kind: string;
   enabled: boolean;
+  /** False for a source that only labels evidence; there is nothing to run. */
+  runnable: boolean;
   trust_score: number;
   records_seen: number;
   organizations_created: number;
@@ -487,7 +521,12 @@ export interface Brief {
   status: BriefStatus;
   geography: BriefGeography;
   target_roles: string[];
-  company_filters: { keywords: string[]; name_excludes: string[]; size_band: string | null };
+  company_filters: {
+    keywords: string[];
+    name_excludes: string[];
+    size_band: string | null;
+    websites?: string[];
+  };
   wanted_fields: WantedField[];
   field_strictness: Record<string, FieldStrictness>;
   company_limit: number;
@@ -508,6 +547,26 @@ export interface BriefRun {
   budget_spent: number;
   last_error: string | null;
   created_at: string;
+}
+
+export interface BriefResults {
+  counts: Record<string, number>;
+  /** People found but not counted, by reason. */
+  left_out: Record<string, number>;
+  companies: {
+    id: string; name: string; domain: string | null; country_code: string | null;
+    size: string; score: number | null; excluded_because: string | null; buyers: number;
+  }[];
+  people: {
+    prospect_id: string; person_id: string; organization_id: string; full_name: string;
+    title: string | null; company_name: string; blocker: BlockerGroup;
+    fields: Record<string, string>;
+  }[];
+}
+
+export interface SearchStatus {
+  connected: boolean;
+  provider: string | null;
 }
 
 // --- ICP profiles ---------------------------------------------------------

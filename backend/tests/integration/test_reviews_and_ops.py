@@ -279,3 +279,38 @@ def test_keeping_separate_closes_the_question(api, db):
     assert api.post(url, json={"action": "merge"}).status_code == 409
     assert api.get("/api/merge-reviews").json() == []
     assert db.get(Organization, a.id).status == OrgStatus.QUALIFIED
+
+
+# --- list details the screens rely on -------------------------------------
+
+def test_people_can_be_listed_for_one_company(api, db):
+    ours, theirs = _org(db, "Ours"), _org(db, "Theirs")
+    _person(db, ours, "Ada Byron")
+    _person(db, theirs, "Grace Hopper")
+    items = api.get(f"/api/prospects?organization_id={ours.id}").json()["items"]
+    assert [i["full_name"] for i in items] == ["Ada Byron"]
+
+
+def test_a_reworded_title_is_not_a_second_person(db):
+    from app.extraction.people import BuyerCandidate
+    from app.core.buyer import classify_title
+    from app.workers.handlers.buyers import _persist
+
+    org = _org(db, "Getsafe")
+    for title in ("Head of Marketing", "CTO and co-founder", "CTO and co-founder of Getsafe"):
+        _persist(db, org, None, BuyerCandidate(
+            full_name="Marius Example", title=title, classification=classify_title(title),
+            confidence=0.6, source_url="https://getsafe.com/team",
+        ))
+    db.commit()
+    person = db.execute(select(Person).where(Person.organization_id == org.id)).scalar_one()
+    # The more senior title wins, whichever page was read last.
+    assert "founder" in person.title_raw.lower()
+
+
+def test_form_hints_are_not_addresses():
+    from app.extraction.emails import extract_emails
+
+    assert extract_emails("<p>email@gmail.com email@address.com email@studio.co.uk</p>") == {
+        "email@studio.co.uk"
+    }

@@ -42,6 +42,7 @@ _IGNORED_DOMAINS = frozenset(
         "example.com", "example.org", "domain.com", "yourdomain.com",
         "sentry.io", "wixpress.com", "squarespace.com", "godaddy.com",
         "email.com", "company.com", "acme.com",
+        "address.com",
     }
 )
 _IGNORED_LOCAL_PREFIXES = ("noreply", "no-reply", "donotreply", "mailer-daemon")
@@ -70,6 +71,14 @@ _SAMPLE_LOCAL_PARTS = frozenset(
         "user", "username", "customer", "someone", "yourname", "your.name",
         "first.last", "firstname.lastname", "foo", "bar", "baz", "changeme",
     }
+)
+
+# What a sign-up form shows as its hint. Only on a free provider: "email@" is a
+# real shared mailbox at plenty of small companies.
+_FORM_HINTS = frozenset(
+    f"{local}@{domain}"
+    for local in ("email", "name", "you", "your", "yourname", "me")
+    for domain in ("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "yahoo.com")
 )
 
 # File extensions that the address regex matches inside asset filenames.
@@ -137,6 +146,8 @@ def _is_plausible(address: str, restrict_to_domain: str | None) -> bool:
         return False
     local_part, _, domain = address.partition("@")
     if not local_part or not domain:
+        return False
+    if address in _FORM_HINTS:
         return False
     if address.endswith(_ASSET_SUFFIXES):
         return False

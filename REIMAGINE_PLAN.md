@@ -41,6 +41,29 @@ its source.
 | 5 | Security test suite (`backend/tests/security/`) against PRA's own safeguards (SSRF, CSV injection, URL validator, auth) | **done** |
 | 6 | Deploy: Oracle Cloud Free Tier + Tailscale, private | **next** |
 
+## UI redesign (branch `ui-redesign`, 2026-12-29)
+
+The approved "B + C" design replaced every screen. Done:
+
+| Part | What it covers |
+| --- | --- |
+| Clean start | Sources that cannot run say so; counts agree on every screen |
+| Data for the UI | `core/blockers.py` groups each buyer by what blocks contact |
+| Core screens | Home, Review, People |
+| Remaining screens | Companies, Company, Briefs, Scoring, System, login, dark mode, phones |
+| Decisions | `person_reviews`: keep, research, not a fit, undo |
+| Real briefs | Pasted company websites, all settings applied, live progress, results |
+
+Rules worth keeping:
+
+- The four blocker colours (`--ready`, `--work`, `--nothing`, `--nomail`) mean
+  what blocks a person and nothing else. Actions, bars and alerts use `--act`.
+- A person is one (company, name). The title is not part of the identity.
+- Without a search key, a brief reads only the websites pasted into it.
+- Old addresses (`/prospects`, `/organizations`, `/icp`, ...) redirect.
+
+Not done: deployment, and a paid search key.
+
 ## Notes for the next session
 
 - `Brief.POST /run` returns **501** until Phase 2; the UI button reports that.

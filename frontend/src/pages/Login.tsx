@@ -20,35 +20,32 @@ export default function Login() {
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 401
-          ? "Incorrect password."
-          : "Could not sign in. Try again.",
+          ? "That password is not right. Try again."
+          : err instanceof ApiError && err.status === 429
+            ? err.message
+            : "The app did not answer. Try again in a moment.",
       );
       setBusy(false);
     }
   }
 
   return (
-    <div className="login-screen">
-      <form className="login-card" onSubmit={submit}>
-        <div className="login-brand">Prospect Research</div>
-        <p className="login-sub">Sign in to continue.</p>
-        <label className="login-label" htmlFor="pw">
-          Password
-        </label>
-        <input
-          id="pw"
-          className="login-input"
-          type="password"
-          autoFocus
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        {error ? <div className="login-error">{error}</div> : null}
-        <button className="btn primary login-btn" type="submit" disabled={busy || !password}>
-          {busy ? "Signing in…" : "Sign in"}
-        </button>
+    <main className="login">
+      <form onSubmit={submit}>
+        <h1>Prospect Research</h1>
+        <div className="panel">
+          <div className="field">
+            <label htmlFor="pw">Password</label>
+            <input id="pw" type="password" autoFocus autoComplete="current-password"
+              value={password} onChange={(e) => setPassword(e.target.value)}
+              aria-describedby={error ? "pw-error" : undefined} aria-invalid={Boolean(error)} />
+          </div>
+          {error ? <div id="pw-error" className="alert" role="alert">{error}</div> : null}
+          <button className="btn wide" type="submit" disabled={busy || !password}>
+            {busy ? "Signing in…" : "Sign in"}
+          </button>
+        </div>
       </form>
-    </div>
+    </main>
   );
 }

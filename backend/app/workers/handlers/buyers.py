@@ -805,7 +805,13 @@ def _persist(
     source: Source | None,
     candidate: BuyerCandidate,
 ) -> bool:
-    """Insert or refresh one buyer. Idempotent on (org, name, title)."""
+    """Insert or refresh one buyer. Idempotent on (org, name).
+
+    The title is not part of who somebody is. Matching on it as well made a
+    second person out of every reworded title -- "CTO and co-founder" on one
+    page, "CTO and co-founder of Getsafe" on another -- and the operator then
+    met the same human twice.
+    """
     normalized_name = normalize_person_name(candidate.full_name)
     if not normalized_name:
         return False
@@ -813,13 +819,14 @@ def _persist(
     title_normalized = candidate.classification.normalized or None
     first, last = split_person_name(candidate.full_name)
 
-    existing = session.execute(
+    same_name = session.execute(
         select(Person).where(
             Person.organization_id == organization.id,
-            Person.normalized_name == normalized_name,
-            Person.title_normalized == title_normalized,
-        )
-    ).scalar_one_or_none()
+            Person.normalized_name == normalized_name[:255],
+        ).order_by(Person.seniority_rank, Person.created_at)
+    ).scalars().all()
+    exact = [p for p in same_name if p.title_normalized == title_normalized]
+    existing = (exact or same_name or [None])[0]
 
     now = datetime.now(timezone.utc)
 
@@ -827,6 +834,14 @@ def _persist(
         existing.last_seen_at = now
         # Re-observing must not weaken what we already believed.
         existing.confidence = max(existing.confidence, candidate.confidence)
+        if not exact and candidate.classification.seniority < existing.seniority_rank:
+            # The more senior of two titles is the one that says whether they
+            # can approve a purchase.
+            existing.title_raw = (candidate.title or "")[:512] or None
+            existing.title_normalized = title_normalized[:255] if title_normalized else None
+            existing.buyer_tier = candidate.classification.tier
+            existing.function = candidate.classification.function
+            existing.seniority_rank = candidate.classification.seniority
         if candidate.linkedin_url and not existing.linkedin_url:
             existing.linkedin_url = candidate.linkedin_url
         person = existing

@@ -27,12 +27,16 @@ export function ago(iso: string | null | undefined): string {
   const s = Math.abs(seconds);
 
   const pick = (): string => {
+    const of = (n: number, unit: string) => {
+      const whole = Math.max(1, Math.round(n));
+      return `${whole} ${unit}${whole === 1 ? "" : "s"}`;
+    };
     if (s < 45) return "just now";
-    if (s < 3600) return `${Math.round(s / 60)}m`;
-    if (s < 86400) return `${Math.round(s / 3600)}h`;
-    if (s < 2592000) return `${Math.round(s / 86400)}d`;
-    if (s < 31536000) return `${Math.round(s / 2592000)}mo`;
-    return `${(s / 31536000).toFixed(1)}y`;
+    if (s < 3570) return of(s / 60, "minute");
+    if (s < 84600) return of(s / 3600, "hour");
+    if (s < 2592000) return of(s / 86400, "day");
+    if (s < 30240000) return of(s / 2592000, "month");
+    return of(s / 31536000, "year");
   };
 
   const label = pick();
