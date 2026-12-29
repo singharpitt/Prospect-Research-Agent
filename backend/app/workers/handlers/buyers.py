@@ -51,7 +51,7 @@ from app.extraction.people import (
     extract_people_with_stats,
     find_team_page_urls,
 )
-from app.core.brief_scope import role_matches, wanted_roles
+from app.core.brief_scope import briefs_of, role_matches, wanted_roles
 from app.jobq import enqueue
 from app.jobq import keys as job_keys
 from app.logging_setup import get_logger
@@ -124,6 +124,8 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
     pages_fetched = 0
     homepage_url = f"https://{domain.hostname}/"
 
+    phone_country = _phone_country(session, organization)
+
     def absorb(html: str, url: str) -> None:
         # The extractor needs to know whose page this is: a testimonial credit
         # has the same shape as a team heading, and the only thing separating
@@ -140,7 +142,7 @@ def discover_buyers(session: Session, job: Job) -> dict[str, Any]:
         # fetches: a homepage footer and a team page both routinely carry the
         # switchboard number and the general mailbox.
         page_contact = extract_contact_details(
-            html, country_hint=organization.country_code
+            html, country_hint=phone_country
         )
         seen_numbers = {p.e164 for p in contact.phones}
         contact.phones.extend(
@@ -799,6 +801,20 @@ def _fetch_page(
     return result
 
 
+def _phone_country(session: Session, organization: Organization) -> str | None:
+    """Whose numbering plan a number without a country code belongs to.
+
+    Until a company's own country is known, the brief that asked for it is the
+    best evidence. Without it "80438 90266" on an Indian site parsed as a valid
+    American number, and would have reached a stranger.
+    """
+    if organization.country_code:
+        return organization.country_code
+    for brief in briefs_of(session, organization.id):
+        return (brief.geography or {}).get("country")
+    return None
+
+
 def _persist(
     session: Session,
     organization: Organization,
@@ -874,7 +890,7 @@ def _persist(
 
         parsed = parse_phone(
             candidate.extras["telephone"],
-            hint_regions=[organization.country_code] if organization.country_code else [],
+            hint_regions=[c for c in [_phone_country(session, organization)] if c],
             locator="structured person telephone",
         )
         if parsed and parsed.e164[:64] != (organization.phone or ""):

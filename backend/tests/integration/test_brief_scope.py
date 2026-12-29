@@ -376,3 +376,16 @@ def test_the_company_line_stands_in_for_a_missing_direct_number(db):
         "Asha Rao": ("+915322686081", "company line"),
         "Ravi Sen": ("+911234567890", "found"),
     }
+
+
+def test_a_bare_number_is_read_in_the_briefs_country(db):
+    from app.extraction.contact import extract_contact_details
+    from app.workers.handlers.buyers import _phone_country
+
+    org = _company(db, _brief(db), "Ventura", country=None)
+    country = _phone_country(db, org)
+    assert country == "IN"
+    html = '<a href="tel:8043890266">Call</a>'
+    assert [p.e164 for p in extract_contact_details(html, country_hint=country).phones] == [
+        "+918043890266"
+    ]
