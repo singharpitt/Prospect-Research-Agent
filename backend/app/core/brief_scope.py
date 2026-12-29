@@ -192,9 +192,17 @@ def field_values(prospect: Prospect, person: Person | None, org: Organization | 
     linkedin = person.linkedin_url if person else None
     address = (org.headquarters_address if org else "") or ""
     company_email = prospect.company_email or (org.contact_email if org else None)
+    # The company's line is a real way to reach an owner, and for a small firm
+    # usually the only one. It keeps its own label so nobody takes it for a
+    # direct number.
+    company_line = prospect.company_phone or (org.phone if org else None)
+    phone = (
+        (prospect.phone, label_present(prospect.phone)) if prospect.phone
+        else (company_line, "company line") if company_line else ("", "")
+    )
     return {
         "company_email": (company_email or "", label_present(company_email)),
-        "phone": (prospect.phone or "", label_present(prospect.phone)),
+        "phone": phone,
         "linkedin_url": (linkedin or "", label_present(linkedin)),
         "socials": (prospect.professional_url or "", label_present(prospect.professional_url)),
         "person_email": (

@@ -380,7 +380,12 @@ def get_results(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefResu
                 organization_id=p.organization.id, full_name=p.prospect.full_name,
                 title=p.prospect.title, company_name=p.organization.canonical_name,
                 blocker=p.blocker,
-                fields={f: p.fields[f][0] for f in brief.wanted_fields if f in p.fields},
+                fields={
+                    # Said on screen too: this number is answered by reception.
+                    f: ", ".join(filter(None, p.fields[f]))
+                    if p.fields[f][1] == "company line" else p.fields[f][0]
+                    for f in brief.wanted_fields if f in p.fields
+                },
             )
             for p in results.people
         ],

@@ -364,3 +364,15 @@ def test_api_refuses_an_unknown_scoring_profile(db):
         "name": "x", "geography": {"country": "in"}, "wanted_fields": ["phone"],
         "icp_profile_key": f"nope-{uuid.uuid4().hex[:6]}"})
     assert r.status_code == 400
+
+
+def test_the_company_line_stands_in_for_a_missing_direct_number(db):
+    brief = _brief(db, wanted_fields=["phone"])
+    org = _company(db, brief, "Acme", phone="+915322686081")
+    _person(db, org, "Asha Rao", "Founder")
+    _person(db, org, "Ravi Sen", "Founder", phone="+911234567890")
+    phones = {p.prospect.full_name: p.fields["phone"] for p in brief_results(db, brief).people}
+    assert phones == {
+        "Asha Rao": ("+915322686081", "company line"),
+        "Ravi Sen": ("+911234567890", "found"),
+    }
