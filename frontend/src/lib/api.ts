@@ -367,6 +367,8 @@ export interface DashboardStats {
   organizations_active: number;
   organizations_rejected: number;
   organizations_discovered: number;
+  organizations_imported: number;
+  organizations_imported_waiting: number;
   domains_verified: number;
   buyers_total: number;
   emails_deliverable: number;
@@ -567,6 +569,8 @@ export interface BriefResults {
 export interface SearchStatus {
   connected: boolean;
   provider: string | null;
+  used: number;
+  limit: number;
 }
 
 // --- ICP profiles ---------------------------------------------------------
@@ -586,4 +590,94 @@ export interface IcpProfile {
 export interface AuthStatus {
   login_enabled: boolean;
   authenticated: boolean;
+}
+
+// --- Outreach -------------------------------------------------------------
+
+export type Channel = "call" | "email";
+export type OutreachView = "due" | "new" | "later" | "interested" | "done";
+export type CallOutcome =
+  | "no_answer" | "call_back" | "interested" | "not_interested" | "wrong_number";
+
+export interface ContactEvent {
+  id: string;
+  channel: Channel;
+  outcome: CallOutcome | "sent";
+  person_name: string | null;
+  address: string | null;
+  note: string | null;
+  follow_up_on: string | null;
+  subject: string | null;
+  body: string | null;
+  created_at: string;
+}
+
+export interface OutreachTarget {
+  organization_id: string;
+  company: string;
+  city: string | null;
+  product: string | null;
+  website: string | null;
+  score: number | null;
+  found_in: string | null;
+  contacts: { name: string; role: string | null; phone: string | null; email: string | null }[];
+  phones: string[];
+  emails: string[];
+  events: ContactEvent[];
+  off_limits: boolean;
+}
+
+export interface OutreachList {
+  total: number;
+  counts: Record<OutreachView, number>;
+  cities: string[];
+  items: OutreachTarget[];
+}
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  subject: string;
+  body: string;
+  signature: string;
+}
+
+export interface EmailDraft {
+  subject: string;
+  body: string;
+  missing: string[];
+  written_by: "template" | "ai";
+}
+
+export interface ImportPreview {
+  counts: Record<"new" | "matched" | "repeat" | "problem", number>;
+  names: number;
+  phones: number;
+  emails: number;
+  rows: {
+    line: number;
+    company: string;
+    people: string[];
+    result: "new" | "matched" | "repeat" | "problem";
+    why: string | null;
+    match_id: string | null;
+    match_name: string | null;
+    notes: string[];
+  }[];
+}
+
+export interface CompanySearch {
+  queries: string[];
+  websites: {
+    domain: string;
+    title: string;
+    snippet: string;
+    query: string;
+    place_seen: boolean;
+    industry_seen: boolean;
+    known_as: string | null;
+  }[];
+  searches_used: number;
+  searches_reused: number;
+  stopped: string | null;
 }

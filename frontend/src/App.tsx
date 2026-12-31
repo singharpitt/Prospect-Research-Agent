@@ -6,14 +6,16 @@ import Briefs from "./pages/Briefs";
 import Companies from "./pages/Companies";
 import Company from "./pages/Company";
 import Home from "./pages/Home";
+import Import from "./pages/Import";
 import Login from "./pages/Login";
+import Outreach from "./pages/Outreach";
 import People from "./pages/People";
 import Review from "./pages/Review";
 import Scoring from "./pages/Scoring";
 import System from "./pages/System";
 
 const NAV: [to: string, label: string][] = [
-  ["/", "Home"], ["/review", "Review"], ["/people", "People"], ["/companies", "Companies"],
+  ["/", "Home"], ["/outreach", "Outreach"], ["/review", "Review"], ["/people", "People"], ["/companies", "Companies"],
   ["/briefs", "Briefs"], ["/scoring", "Scoring"], ["/system", "System"],
 ];
 
@@ -102,6 +104,9 @@ export default function App() {
           <Route path="/review/:id" element={<Review />} />
           <Route path="/people" element={<People />} />
           <Route path="/companies" element={<Companies />} />
+          <Route path="/outreach" element={<Outreach />} />
+          <Route path="/outreach/:tab" element={<Outreach />} />
+          <Route path="/companies/import" element={<Import />} />
           <Route path="/companies/:id" element={<Company />} />
           <Route path="/briefs" element={<Briefs />} />
           <Route path="/briefs/:id" element={<Briefs />} />

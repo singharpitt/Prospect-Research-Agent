@@ -10,6 +10,7 @@ import { BLOCKERS, country, GROUPS, orgStatusWord } from "../lib/words";
 const LIMIT = 50;
 const TABS = {
   match: { label: "Good match", statuses: ["qualified", "active"] },
+  imported: { label: "Your list", statuses: [] as string[] },
   progress: { label: "In progress", statuses: ["discovered", "enriching"] },
   rejected: { label: "Rejected", statuses: ["rejected"] },
   all: { label: "All", statuses: [] as string[] },
@@ -44,6 +45,9 @@ export default function Companies() {
     limit: String(LIMIT), offset: String(offset),
   });
   for (const s of statuses) query.append("status", s);
+  if (tab === "imported") query.set("imported", "true");
+  // Listed companies wait for nothing, so they are not in progress.
+  if (tab === "progress") query.set("imported", "false");
   if (get("q")) query.set("q", get("q"));
 
   const list = useQuery({
@@ -57,21 +61,23 @@ export default function Companies() {
   const s = stats.data;
   const count: Record<TabId, number | undefined> = {
     match: s && s.organizations_qualified + s.organizations_active,
-    // Whatever is neither matched nor rejected, so the tabs add up.
-    progress: s?.organizations_discovered,
+    imported: s?.organizations_imported,
+    progress: s && s.organizations_discovered - s.organizations_imported_waiting,
     rejected: s?.organizations_rejected,
     all: s?.organizations_total,
   };
   const exportQuery = new URLSearchParams({ status: statuses.join(",") || "all" });
   if (get("q")) exportQuery.set("q", get("q"));
+  if (query.has("imported")) exportQuery.set("imported", query.get("imported")!);
 
   return (
     <>
       <div className="head">
         <h1>{count.match === undefined ? "Companies" : `${count.match.toLocaleString("en-US")} companies fit your scoring`}</h1>
-        <a className="btn" href={`/api/export/companies.csv?${exportQuery}`} download>
-          Export companies as CSV
-        </a>
+        <div className="acts">
+          <Link className="btn" to="/companies/import">Import a list</Link>
+          <a className="btn line" href={`/api/export/companies.csv?${exportQuery}`} download>Export companies as CSV</a>
+        </div>
       </div>
       <Tabs<TabId> label="Company state" value={tab} onPick={(t) => set("tab", t === "match" ? "" : t)}
         items={(Object.keys(TABS) as TabId[]).map((id) => ({ id, label: TABS[id].label, count: count[id] }))} />
@@ -139,7 +145,7 @@ function Row({ c, all }: { c: OrganizationSummary; all: boolean }) {
       <th scope="row">
         <Link to={`/companies/${c.id}`} className="strong">{c.canonical_name}</Link>
         <div className="small">{c.primary_domain ?? "No website confirmed"}</div>
-        {all ? <div className="small muted">{orgStatusWord(c.status)}</div> : null}
+        {all && !c.primary_domain && c.status === "discovered" ? <div className="small muted">On your list</div> : all ? <div className="small muted">{orgStatusWord(c.status)}</div> : null}
       </th>
       <td data-l="Country">{country(c.country_code) || "Not known"}</td>
       <td data-l="Fit">{c.icp_score === null ? "–" : Math.round(c.icp_score)}</td>

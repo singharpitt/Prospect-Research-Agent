@@ -591,7 +591,7 @@ queued as buyer/organization sources, not as contact sources.
 
 Remote: `git@github.com:singharpitt/Prospect-Research-Agent.git`.
 Branch `ui-redesign` is 14 commits ahead of `main`. `main` and `reimagine` are
-pushed; the four `ui-redesign` commits exist only on this laptop.
+pushed, and so is `ui-redesign`. It is not merged.
 
 **Git history is not evidence that an implementation is
 complete**, and nothing will be pushed merely because commits exist.
@@ -602,6 +602,19 @@ three defects, including one that would have lost an entire directory run
 gate requires.
 
 `.env` is not tracked and no secret is committed.
+
+### Added on 2027-01-01 (branch `ui-redesign`)
+
+- **Outreach**: call list, call outcomes and follow-ups, email templates, optional
+  AI drafts, "Open in Gmail", and a log of every email. Nothing is sent by the app.
+- **CSV import** with a preview. People named on a list are shown in Outreach and
+  on the company page. They are not counted as buyers.
+- **Company search** inside a brief: 1,000 free searches a month, and the operator
+  picks which websites are read.
+- **`python -m app.cli tidy`**: repairs false names and duplicates. It changes
+  nothing without `--yes`.
+- Live data after the import: 800 organizations, 28 checks, **0 violations**. The
+  figures below and in other sections are from before this work.
 
 ### Build
 

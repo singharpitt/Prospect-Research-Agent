@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { ContactPanel } from "../components/outreach";
 import { Bar, Chip, Failed, Loading, Pager } from "../components/ui";
 import {
   api, type EvidenceOut, type OrganizationDetail, type Paginated, type ProspectListResponse,
@@ -136,6 +137,7 @@ export default function Company() {
         </div>
 
         <div className="stack">
+          <section className="panel"><ContactPanel organizationId={c.id} /></section>
           <section className="panel">
             <h2 style={{ marginBottom: 14 }}>{c.icp_score === null ? "Not scored yet" : `Why ${Math.round(c.icp_score)}`}</h2>
             {weights.map(([key, w]) => (
@@ -181,7 +183,7 @@ function Evidence({ id }: { id: string }) {
         ))}
       </div>
       {rows.isError ? <Failed error={rows.error} what="Evidence" /> : rows.isLoading ? <Loading what="evidence" />
-        : rows.data!.items.length === 0 ? <p style={{ marginTop: 14 }}>No evidence is stored.</p>
+        : rows.data!.items.length === 0 ? <p style={{ marginTop: 14 }}>{view === "now" ? "No fact is settled as current. Full history shows everything seen." : "No evidence is stored."}</p>
         : rows.data!.items.map((e) => {
           const href = safeHref(e.source_url);
           return (

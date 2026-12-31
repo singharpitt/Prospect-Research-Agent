@@ -70,7 +70,13 @@ export const briefStatusWord = map({
   draft: "Draft", active: "Active", paused: "Paused", done: "Done",
 });
 
+export const outcomeWord = map({
+  no_answer: "No answer", call_back: "Call back", interested: "Interested",
+  not_interested: "Not interested", wrong_number: "Wrong number", sent: "Email sent",
+});
+
 export const attributeWord = map({
+  "organization.listed_person": "Named on your list",
   "organization.name": "Name", "organization.phone": "Phone",
   "organization.email": "Company mailbox", "organization.address": "Address",
   "organization.country_code": "Country", "organization.open_roles": "Open jobs",

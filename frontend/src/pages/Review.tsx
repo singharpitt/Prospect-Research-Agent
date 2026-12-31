@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { ContactPanel } from "../components/outreach";
 import { Bar, Chip, Failed, Loading, errorText } from "../components/ui";
 import {
   api, ApiError, type BlockerGroup, type Decision, type ProspectDetail,
@@ -279,6 +280,7 @@ function Person({ id, busy, onDecide, onUndo }: {
           <button className="text-btn" disabled={busy} onClick={onUndo}>Undo last</button>
         </div>
 
+        <ContactPanel key={p.id} organizationId={p.organization_id} person={p.full_name} />
         <Everything person={p} />
       </div>
     </article>

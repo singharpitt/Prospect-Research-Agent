@@ -2,8 +2,9 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import FindWebsites from "../components/FindWebsites";
 import { Chip, Failed, Field, Loading, errorText } from "../components/ui";
 import {
   api, WANTED_FIELDS, type Brief, type BriefResults, type BriefRun, type BriefStatus,
@@ -100,7 +101,16 @@ export default function Briefs() {
 function Editor({ brief }: { brief?: Brief }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [d, setD] = useState<Draft>(brief ? toDraft(brief) : EMPTY);
+  const [asked] = useSearchParams();
+  const [d, setD] = useState<Draft>(() => {
+    if (brief) return toDraft(brief);
+    // Home sends what was typed there.
+    const industry = asked.get("industry") ?? "", city = asked.get("city") ?? "";
+    return {
+      ...EMPTY, keywords: industry, cities: city, country: asked.get("country") ?? "",
+      name: industry ? [industry, city].filter(Boolean).join(", ") : "",
+    };
+  });
   const [said, setSaid] = useState<string | null>(null);
   const put = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     setSaid(null);
@@ -170,7 +180,7 @@ function Editor({ brief }: { brief?: Brief }) {
 
   const connected = search.data?.connected;
   const sites = websites(d.websites).length;
-  const nothingToRead = connected === false && sites === 0;
+  const nothingToRead = sites === 0;
   const incomplete = !d.name.trim() || !d.country || d.wanted.length === 0 || !(Number(d.limit) >= 1);
   const failure = save.error ?? stop.error ?? remove.error;
 
@@ -202,19 +212,7 @@ function Editor({ brief }: { brief?: Brief }) {
           </Field>
         </div>
 
-        <h3>Companies to read</h3>
-        <div>
-          <Field id="b-websites" label={`Company websites you already have${sites ? ` (${sites})` : ""}`}>
-            <textarea {...text("websites")} rows={5} spellCheck={false} placeholder={"acme.com\nstudio-example.nl"} />
-          </Field>
-          <p className="note" style={{ marginTop: 6 }}>
-            One per line. Free, and needs nothing else.
-            {connected === false ? " Web search is not connected, so a run reads only these." : ""}
-            {connected && sites && !split(d.keywords).length ? " Without keywords, a run reads only these." : ""}
-          </p>
-        </div>
-
-        <h3>Where and who</h3>
+        <h3>Where to look</h3>
         <div className="row">
           <Field id="b-country" label="Country">
             <select {...text("country")} required>
@@ -222,6 +220,28 @@ function Editor({ brief }: { brief?: Brief }) {
               {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
             </select>
           </Field>
+          <Field id="b-regions" label="Regions, empty means all"><input {...text("regions")} /></Field>
+          <Field id="b-cities" label="Cities, empty means all"><input {...text("cities")} /></Field>
+        </div>
+        {connected ? (
+          <FindWebsites status={search.data!} industry={d.keywords} country={d.country} city={d.cities || d.regions}
+            chosen={websites(d.websites)} onIndustry={(v) => put("keywords", v)}
+            onAdd={(found) => put("websites", [...websites(d.websites), ...found].join("\n"))} />
+        ) : connected === false ? <p className="note">Web search is not connected. Paste websites instead.</p> : null}
+
+        <h3>Companies to read</h3>
+        <div>
+          <Field id="b-websites" label={`Company websites you already have${sites ? ` (${sites})` : ""}`}>
+            <textarea {...text("websites")} rows={5} spellCheck={false} placeholder={"acme.com\nstudio-example.nl"} />
+          </Field>
+          <p className="note" style={{ marginTop: 6 }}>
+            One per line. Free, and needs nothing else.
+            {" "}A run reads only these.
+          </p>
+        </div>
+
+        <h3>Who to find there</h3>
+        <div className="row">
           <Field id="b-roles" label="Roles to find, empty means every buyer" w="300px">
             <input {...text("roles")} placeholder="founder, head of marketing" />
           </Field>
@@ -229,17 +249,6 @@ function Editor({ brief }: { brief?: Brief }) {
             <input {...text("excludes")} placeholder="recruitment, agency" />
           </Field>
         </div>
-        <fieldset disabled={connected === false}>
-          <div className="row">
-            <Field id="b-keywords" label="Company keywords" w="300px"><input {...text("keywords")} /></Field>
-            <Field id="b-regions" label="Regions, empty means all"><input {...text("regions")} /></Field>
-            <Field id="b-cities" label="Cities, empty means all"><input {...text("cities")} /></Field>
-          </div>
-          <p className="note" style={{ marginTop: 6 }}>
-            These aim the web search.{connected === false ? " They do nothing until a search service is connected." : ""}
-          </p>
-        </fieldset>
-
         <fieldset>
           <legend><h3>What to bring back</h3></legend>
           <div className="toggles">
@@ -290,7 +299,7 @@ function Editor({ brief }: { brief?: Brief }) {
 
         {said ? <div className="tell" role="status">{said}</div> : null}
         {failure ? <div className="alert" role="alert">{errorText(failure)}</div> : null}
-        {nothingToRead ? <p className="muted">To run this brief, paste at least one company website above.</p> : null}
+        {nothingToRead ? <p className="muted">To run this brief, find or paste at least one company website above.</p> : null}
         <div className="acts">
           <button className="btn" value="run" disabled={save.isPending || incomplete || running || nothingToRead}>
             {running ? "Running" : save.isPending ? "Saving…" : "Save and run"}

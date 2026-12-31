@@ -2,14 +2,15 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
-import { Failed, Loading } from "../components/ui";
+import { Failed, Field, Loading } from "../components/ui";
 import {
   api, type BlockerGroup, type BlockerSummary, type DashboardStats,
   type ProspectListResponse, type SourceOut,
 } from "../lib/api";
-import { BLOCKERS, GROUPS, plural } from "../lib/words";
+import { BLOCKERS, COUNTRIES, GROUPS, plural } from "../lib/words";
+import { DueToday } from "./Outreach";
 
 export default function Home() {
   const [picked, setPicked] = useState<BlockerGroup>("more_work");
@@ -34,7 +35,8 @@ export default function Home() {
       <div className="home">
         <h1>No buyers found yet.</h1>
         <p className="lead">Paste a few company websites into a brief and run it.</p>
-        <Link className="btn" to="/briefs">Write a brief</Link>
+        <FindBox />
+        <Link className="btn line" to="/companies/import">Import a list</Link>
       </div>
     );
   }
@@ -45,6 +47,7 @@ export default function Home() {
         {plural(total, "buyer")} found. You can write to {groups.ready.toLocaleString("en-US")} of
         them today.
       </h1>
+      <FindBox />
       <p className="lead">Pick a block to see what would free those people. Wider means more people.</p>
       <div className="blocks">
         {GROUPS.map((g) => (
@@ -67,6 +70,35 @@ export default function Home() {
         <NeedsLook stats={stats.data} error={stats.error} researching={decisions.research} />
       </div>
     </div>
+  );
+}
+
+/** Starts a brief with the search filled in. Nothing is searched yet. */
+function FindBox() {
+  const navigate = useNavigate();
+  const [industry, setIndustry] = useState("");
+  const [where, setWhere] = useState("IN");
+  const [city, setCity] = useState("");
+  return (
+    <form className="panel row" style={{ margin: "20px 0" }} onSubmit={(e) => {
+      e.preventDefault();
+      const query = new URLSearchParams({ industry: industry.trim(), country: where, city: city.trim() });
+      navigate(`/briefs/new?${query}`);
+    }}>
+      <Field id="h-industry" label="Find companies that make or do" w="260px">
+        <input id="h-industry" value={industry} required minLength={2} maxLength={120} placeholder="carpets"
+          onChange={(e) => setIndustry(e.target.value)} />
+      </Field>
+      <Field id="h-country" label="Country" w="180px">
+        <select id="h-country" value={where} onChange={(e) => setWhere(e.target.value)}>
+          {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+        </select>
+      </Field>
+      <Field id="h-city" label="City, optional" w="160px">
+        <input id="h-city" value={city} maxLength={120} onChange={(e) => setCity(e.target.value)} />
+      </Field>
+      <button className="btn">Find companies</button>
+    </form>
   );
 }
 
@@ -110,7 +142,7 @@ function Under({ group, left }: { group: BlockerGroup; left: number }) {
 
 function Payoff({ sources, error }: { sources?: SourceOut[]; error: unknown }) {
   const rows = (sources ?? [])
-    .filter((s) => s.organizations_created > 0)
+    .filter((s) => s.organizations_created > 0 && !s.key.startsWith("import:"))
     .map((s) => ({
       key: s.key, name: s.name,
       rate: Math.round((100 * s.prospects_accepted) / s.organizations_created),
@@ -151,6 +183,7 @@ function NeedsLook({ stats, error, researching }: {
   return (
     <section>
       <h2>Needs a look</h2>
+      <DueToday />
       {lines.map(([to, text]) => <Link className="look" key={text} to={to}>{text}</Link>)}
     </section>
   );

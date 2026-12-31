@@ -108,3 +108,20 @@ export function safeTel(phone: string | null | undefined): string | undefined {
   if (!/^\+?[0-9][0-9 ()\-.]{4,24}$/.test(trimmed)) return undefined;
   return `tel:${trimmed.replace(/[^+0-9]/g, "")}`;
 }
+
+/** A calendar day where the operator is, not in UTC. */
+export function day(offset = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()]
+    .map((n) => String(n).padStart(2, "0")).join("-");
+}
+
+/** "2027-01-04" to "4 Jan", without a timezone shifting it by a day. */
+export function onDay(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  const date = new Date(y!, m! - 1, d);
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", ...(y === new Date().getFullYear() ? {} : { year: "numeric" }),
+  });
+}
