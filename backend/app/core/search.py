@@ -8,6 +8,8 @@ is pluggable and defaults to *none*:
 - ``NullSearchBackend`` (the default) returns nothing and costs nothing. A
   brief run still completes; it just discovers no new companies through search
   and says so. This keeps the ₹0 promise literally true out of the box.
+- ``TavilySearchBackend`` calls Tavily, free up to 1,000 searches a month.
+  :mod:`app.core.company_search` counts them and reuses recent answers.
 - ``BraveSearchBackend`` calls the Brave Search API, which has a free tier.
   It is used only when ``search_provider="brave"`` and a key are configured.
 
@@ -107,11 +109,102 @@ class BraveSearchBackend:
         return out
 
 
+#: Directories, marketplaces and social sites. Named to the search service so
+#: they do not use up places in the answer.
+DIRECTORY_SITES = (
+    "indiamart.com", "tradeindia.com", "exportersindia.com", "justdial.com",
+    "indianyellowpages.com", "dial4trade.com", "sulekha.com", "textileinfomedia.com",
+    "zaubacorp.com", "tofler.in", "thecompanycheck.com", "indiafilings.com",
+    "findglocal.com", "indianbusinessportal.in", "kompass.com", "alibaba.com",
+    "aliexpress.com", "amazon.com", "amazon.in", "flipkart.com", "yelp.com",
+    "yellowpages.com", "europages.com", "dnb.com", "crunchbase.com", "zoominfo.com",
+    "clutch.co", "goodfirms.co", "facebook.com", "linkedin.com", "instagram.com",
+    "youtube.com", "x.com", "twitter.com", "pinterest.com", "quora.com", "reddit.com",
+    "wikipedia.org", "scribd.com", "slideshare.net", "issuu.com", "about.me",
+    "tistory.com", "substack.com", "medium.com", "hackmd.io", "glassdoor.com",
+    "seair.co.in", "infoisinfo.co.in", "leenkup.com", "bloomberg.com", "tracxn.com",
+    "rocketreach.co", "b2bmap.com", "sourceready.com", "tradoi.com", "site123.me",
+    "odoo.com", "real-estate.net.in", "messefrankfurt.com", "cepc.co.in",
+    "ihgfdelhifair.in", "indiabusinesstoday.in", "newclothmarketonline.com",
+    "ambitionbox.com", "indeed.com", "naukri.com",
+)
+
+#: Country names as Tavily spells them, for the countries most often searched.
+#: Any other country is still named in the query text.
+_TAVILY_COUNTRY = {
+    "IN": "india", "US": "united states", "GB": "united kingdom", "DE": "germany",
+    "FR": "france", "NL": "netherlands", "AU": "australia", "CA": "canada",
+    "AE": "united arab emirates", "SG": "singapore", "NP": "nepal", "BD": "bangladesh",
+    "LK": "sri lanka", "IT": "italy", "ES": "spain", "CH": "switzerland",
+    "AT": "austria", "IE": "ireland", "ZA": "south africa", "NZ": "new zealand",
+}
+
+
+class SearchError(Exception):
+    """The search service refused; the message is for the operator."""
+
+
+class TavilySearchBackend:
+    """Tavily search. The free plan allows 1,000 basic searches a month."""
+
+    name = "tavily"
+    _ENDPOINT = "https://api.tavily.com/search"
+
+    def __init__(self, api_key: str, cost_per_query: float, timeout: float = 25.0) -> None:
+        if not api_key:
+            raise ValueError("TavilySearchBackend requires an API key")
+        self._api_key = api_key
+        self.cost_per_query = float(cost_per_query)
+        self._timeout = timeout
+
+    def ask(self, query: str, *, limit: int, country: str | None = None) -> list[SearchResult]:
+        """Search, or raise SearchError saying what the operator can do."""
+        payload = {
+            "query": query[:400], "max_results": max(1, min(20, limit)),
+            # One credit. "advanced" costs two.
+            "search_depth": "basic", "exclude_domains": list(DIRECTORY_SITES),
+        }
+        if country in _TAVILY_COUNTRY:
+            payload["country"] = _TAVILY_COUNTRY[country]
+        try:
+            resp = httpx.post(
+                self._ENDPOINT, json=payload, timeout=self._timeout,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        except httpx.HTTPError as exc:
+            raise SearchError("The search service did not answer. Try again.") from exc
+        if resp.status_code in (429, 432, 433):
+            raise SearchError("The search service says its limit is reached. Try again later.")
+        if resp.status_code in (401, 403):
+            raise SearchError("The search service refused the key. Check SEARCH_API_KEY in .env.")
+        if resp.status_code != 200:
+            raise SearchError(f"The search service failed (code {resp.status_code}).")
+        return [
+            SearchResult(
+                title=str(hit.get("title") or ""), url=str(hit["url"]),
+                snippet=str(hit.get("content") or "")[:1000],
+            )
+            for hit in resp.json().get("results") or [] if hit.get("url")
+        ]
+
+    def search(self, query: str, *, limit: int) -> list[SearchResult]:
+        try:
+            return self.ask(query, limit=limit)
+        except SearchError as exc:
+            log.warning("search.tavily_failed", error=str(exc))
+            return []
+
+
 def get_search_backend(settings: Settings) -> SearchBackend:
     """Return the configured backend, or the null backend when none is set."""
     provider = (settings.search_provider or "").strip().lower()
     if provider in ("", "none", "null"):
         return NullSearchBackend()
+    if provider == "tavily":
+        if not settings.search_api_key:
+            log.warning("search.tavily_no_key")
+            return NullSearchBackend()
+        return TavilySearchBackend(settings.search_api_key, settings.search_cost_per_query)
     if provider == "brave":
         if not settings.search_api_key:
             log.warning("search.brave_no_key")

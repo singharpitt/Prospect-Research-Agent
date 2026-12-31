@@ -374,6 +374,9 @@ class DashboardStats(BaseModel):
     organizations_active: int
     organizations_rejected: int
     organizations_discovered: int
+    #: On a list the operator imported, and those of them still only listed.
+    organizations_imported: int
+    organizations_imported_waiting: int
     domains_verified: int
     buyers_total: int
     emails_deliverable: int

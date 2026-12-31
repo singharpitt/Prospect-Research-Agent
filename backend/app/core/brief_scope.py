@@ -23,11 +23,20 @@ from sqlalchemy.orm import Session
 
 from app.core.blockers import BLOCKERS, classify_buyers, open_reviews, tally
 from app.core.buyer import normalize_title
-from app.core.icp import ICPProfile, ICPResult, profile_for, score_organization, size_band
+from app.core.icp import (
+    LOCAL_PROFILE,
+    ICPProfile,
+    ICPResult,
+    profile_for,
+    score_organization,
+    size_band,
+)
 from app.core.labels import email_label, label_present
+from app.core.outreach import imported_ids
 from app.models.base import BuyerTier, OrgStatus, ProspectStatus
 from app.models.brief import Brief, FieldStrictness
 from app.models.evidence import Evidence, Source
+from app.models.icp import IcpProfileRow
 from app.models.organization import Organization
 from app.models.person import Person
 from app.models.prospect import Prospect
@@ -150,6 +159,15 @@ def score_for_pipeline(
         profiles.append(general)
     else:
         profiles.insert(0, general)
+
+    if session.scalar(
+        select(Organization.id).where(
+            Organization.id == organization.id, Organization.id.in_(imported_ids())
+        )
+    ) and session.scalar(select(IcpProfileRow.id).where(IcpProfileRow.key == LOCAL_PROFILE)):
+        # The operator chose this company by hand; a missing website is no reason
+        # to turn it away. Last, so a company with a website is judged as usual.
+        profiles.append(profile_for(session, LOCAL_PROFILE))
 
     first: ICPResult | None = None
     for profile in profiles:

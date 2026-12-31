@@ -22,6 +22,7 @@ from app.api import (
     briefs,
     icp,
     organizations,
+    outreach,
     prospects,
     reviews,
     suppressions,
@@ -137,6 +138,7 @@ def create_app() -> FastAPI:
     app.include_router(suppressions.router)
     app.include_router(reviews.router)
     app.include_router(briefs.router)
+    app.include_router(outreach.router)
     app.include_router(icp.router)
     app.include_router(auth.router)
 

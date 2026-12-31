@@ -84,13 +84,23 @@ class Settings(BaseSettings):
     # --- Brief discovery: web search --------------------------------------
     # The search backend is pluggable and defaults to none, so the ₹0 default
     # costs nothing and simply discovers nothing until a backend is configured.
-    # Set search_provider="brave" and search_api_key to use a free-tier key.
+    # Set search_provider ("tavily" or "brave") and search_api_key to use a
+    # free-plan key.
     search_provider: str = ""
     search_api_key: str = ""
     # Cost charged to a brief's budget per search query. Left at 0 so a key on
     # a free tier is treated as free; raise it to make the budget cap bite.
     search_cost_per_query: float = 0.0
-    search_max_results: int = 10
+    search_max_results: int = 20
+    #: Searches allowed per calendar month. Tavily's free plan is 1,000.
+    search_monthly_limit: int = 1000
+
+    # --- AI email drafts ---
+    #: "groq" or empty. The templates work without it.
+    ai_provider: str = ""
+    ai_api_key: str = ""
+    #: Tried in order: each has its own free daily allowance.
+    ai_models: str = "openai/gpt-oss-120b,openai/gpt-oss-20b"
     # Hard ceiling on queries one brief run may issue, independent of budget,
     # so a misconfigured brief cannot fan out without bound.
     search_max_queries_per_run: int = 40

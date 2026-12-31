@@ -25,10 +25,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_token
 from app.api.system import _csv_safe
 from app.config import get_settings
+from app.core import company_search
 from app.core.brief import BriefValidationError, validate_brief_config
 from app.core.brief_run import cancel_waiting_jobs, enqueue_tracking, refresh_counters
 from app.core.brief_scope import brief_results, source_key
-from app.core.search import get_search_backend
+from app.core.search import SearchError, get_search_backend
 from app.db import get_db
 from app.jobq import enqueue
 from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
@@ -323,10 +324,62 @@ def stop_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOu
 
 
 @router.get("/search-status")
-def search_status() -> dict:
+def search_status(db: Session = Depends(get_db)) -> dict:
     """Whether web search is connected. Without it a brief needs websites."""
-    name = get_search_backend(get_settings()).name
-    return {"connected": name != "none", "provider": None if name == "none" else name}
+    settings = get_settings()
+    name = get_search_backend(settings).name
+    return {
+        "connected": name != "none", "provider": None if name == "none" else name,
+        "used": company_search.used_this_month(db), "limit": settings.search_monthly_limit,
+    }
+
+
+class CompanySearchIn(BaseModel):
+    industry: str = Field(min_length=2, max_length=120)
+    country: str = Field(min_length=2, max_length=2)
+    #: The country as people write it, for the search text.
+    country_name: str = Field(min_length=2, max_length=80)
+    city: str = Field("", max_length=120)
+    #: Empty asks for the suggested searches; nothing is searched.
+    queries: list[str] = Field(default_factory=list, max_length=company_search.MAX_QUERIES)
+
+
+class FoundWebsiteOut(BaseModel):
+    domain: str
+    title: str
+    snippet: str
+    query: str
+    place_seen: bool
+    industry_seen: bool
+    known_as: str | None
+
+    model_config = {"from_attributes": True}
+
+
+class CompanySearchOut(BaseModel):
+    queries: list[str]
+    websites: list[FoundWebsiteOut] = Field(default_factory=list)
+    searches_used: int = 0
+    searches_reused: int = 0
+    stopped: str | None = None
+
+
+@router.post("/company-search", response_model=CompanySearchOut)
+def search_companies(body: CompanySearchIn, db: Session = Depends(get_db)) -> CompanySearchOut:
+    """Suggest searches, or run them and list the websites they found."""
+    cities = [c.strip() for c in body.city.split(",") if c.strip()]
+    queries = list(dict.fromkeys(q for q in (" ".join(x.split()) for x in body.queries) if q))
+    if not queries:
+        place = f"{cities[0]}, {body.country_name}" if cities else body.country_name
+        return CompanySearchOut(queries=company_search.suggest(body.industry, place))
+    try:
+        found = company_search.find(
+            db, get_settings(), queries=[q[:400] for q in queries], industry=body.industry,
+            places=cities or [body.country_name], country=body.country.upper(),
+        )
+    except SearchError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    return CompanySearchOut(queries=queries, **found)
 
 
 class BriefCompanyOut(BaseModel):

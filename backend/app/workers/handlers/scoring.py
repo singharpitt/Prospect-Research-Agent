@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.core import evidence as evidence_store
 from app.core.geography import infer_country, phone_country
 from app.core.brief_scope import score_for_pipeline
+from app.core.icp import NOT_REQUIRED
 from app.jobq import enqueue
 from app.logging_setup import get_logger
 from app.models.base import OrgStatus
@@ -62,6 +63,11 @@ def score_icp(session: Session, job: Job) -> dict[str, Any]:
     if not result.passed:
         organization.status = OrgStatus.REJECTED
         organization.priority_score = 0.0
+    elif result.reasons["gates"].get("domain") == NOT_REQUIRED:
+        # A profile may accept a company without a website. It can be called,
+        # but it is not qualified: that state promises a website to read.
+        organization.status = OrgStatus.DISCOVERED
+        organization.priority_score = _priority(result.score, organization)
     elif organization.status in (OrgStatus.DISCOVERED, OrgStatus.ENRICHING, OrgStatus.REJECTED):
         # Qualified means "passed ICP and has a resolvable domain". Becoming
         # ACTIVE additionally requires at least one buyer, which is a later

@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.core.blockers import BLOCKERS, classify_buyers, open_reviews, tally
 from app.core.evidence import source_scoreboard
 from app.core.evidence_store import store_stats
+from app.core.outreach import imported_ids
 from app.core.resolution import open_merge_reviews
 from app.db import get_db
 from app.jobq import enqueue, queue_stats
@@ -145,6 +146,17 @@ def dashboard_stats(db: Session = Depends(get_db)) -> DashboardStats:
         organizations_active=count_orgs(OrgStatus.ACTIVE),
         organizations_rejected=count_orgs(OrgStatus.REJECTED),
         organizations_discovered=count_orgs(OrgStatus.DISCOVERED),
+        organizations_imported=db.execute(
+            select(func.count(Organization.id)).where(
+                Organization.id.in_(imported_ids()), Organization.status != OrgStatus.MERGED
+            )
+        ).scalar_one(),
+        organizations_imported_waiting=db.execute(
+            select(func.count(Organization.id)).where(
+                Organization.id.in_(imported_ids()),
+                Organization.status == OrgStatus.DISCOVERED,
+            )
+        ).scalar_one(),
         domains_verified=db.execute(
             select(func.count(Domain.id)).where(Domain.status == DomainStatus.VERIFIED)
         ).scalar_one(),
@@ -657,6 +669,7 @@ def export_companies(
     db: Session = Depends(get_db),
     status: str = Query("qualified,active", description="company statuses, or 'all'"),
     q: str | None = Query(None, max_length=200),
+    imported: bool | None = Query(None),
 ) -> StreamingResponse:
     """Export companies as CSV — one row per company, merged records excluded."""
     from app.api.organizations import _apply_filters, _live, rejection_reason
@@ -683,6 +696,7 @@ def export_companies(
         _apply_filters(
             _live(select(Organization)), q=q, status=statuses, country=None,
             min_icp=None, max_icp=None, has_domain=None, has_buyers=None,
+            imported=imported,
         ).order_by(Organization.icp_score.desc().nullslast(), Organization.canonical_name,
                    Organization.id)
     ).scalars().all()

@@ -33,6 +33,10 @@ from app.logging_setup import get_logger
 log = get_logger(__name__)
 
 
+#: The domain gate's verdict when a profile accepts companies without a website.
+NOT_REQUIRED = "no website, and this scoring does not need one"
+
+
 @dataclass
 class ICPProfile:
     """One target definition. Several may be active at once."""
@@ -126,6 +130,39 @@ DEFAULT_PROFILE = ICPProfile(
         "operations", "finance", "engineering", "product", "people", "it",
     ],
 )
+
+
+#: Small makers and traders on a list the operator imported. They post no jobs
+#: and often have no website, so neither may count against them: what separates
+#: them is how much is known. Stored on the first import, and the
+#: operator's to edit from then on.
+LOCAL_PROFILE = "local_factories"
+
+
+def ensure_local_profile(session, country: str) -> ICPProfile:
+    """The operator's local-factory scoring, created the first time it is needed."""
+    from sqlalchemy import select
+
+    from app.models.icp import IcpProfileRow
+
+    if session.scalar(select(IcpProfileRow.id).where(IcpProfileRow.key == LOCAL_PROFILE)) is None:
+        profile = local_profile(country)
+        session.add(IcpProfileRow(
+            key=profile.key, name=profile.name, definition=profile.as_dict(), is_default=False,
+        ))
+        session.flush()
+    return profile_for(session, LOCAL_PROFILE)
+
+
+def local_profile(country: str) -> ICPProfile:
+    return ICPProfile(
+        key=LOCAL_PROFILE, name="Local factories", allowed_countries=[country],
+        country_weights={country: 1.0}, require_domain=False,
+        excluded_name_patterns=DEFAULT_EXCLUDED_NAME_PATTERNS,
+        weight_country=30.0, weight_size=10.0, weight_hiring_signal=0.0,
+        weight_function_fit=0.0, weight_completeness=60.0,
+        ideal_employee_range=(5, 500),
+    )
 
 
 _PROFILE_CACHE: dict[str, ICPProfile] | None = None
@@ -452,7 +489,7 @@ def score(candidate: ScoringInput, profile: ICPProfile | None = None) -> ICPResu
     if profile.require_domain and not candidate.has_verified_domain:
         reasons["gates"]["domain"] = "failed: no verified domain"
         return ICPResult(0.0, False, profile.key, reasons)
-    reasons["gates"]["domain"] = "passed"
+    reasons["gates"]["domain"] = "passed" if candidate.has_verified_domain else NOT_REQUIRED
 
     if candidate.primary_domain and candidate.primary_domain in profile.excluded_domains:
         reasons["gates"]["domain_exclusion"] = "failed: domain on exclusion list"

@@ -135,9 +135,9 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
     all_pasted = list(filters.get("websites") or [])
     pasted = all_pasted[:company_limit]
 
-    # Someone who pasted websites and named no keyword wants those websites, not
-    # those plus whatever "companies in India" returns.
-    searching = backend.name != "none" and bool(filters.get("keywords") or not pasted)
+    # Websites in the brief were chosen by the operator, by hand or from a search
+    # they approved. Searching again would add websites nobody looked at.
+    searching = backend.name != "none" and not pasted
     queries = build_queries(brief, max_queries=max_queries) if searching else []
 
     if backend.name == "none" and not pasted:

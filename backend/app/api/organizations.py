@@ -20,6 +20,7 @@ from app.api.schemas import (
     OrganizationSummary,
 )
 from app.core.blockers import classify_buyers, open_reviews, tally
+from app.core.outreach import imported_ids
 from app.core.resolution import merge_organizations, open_merge_reviews
 from app.db import get_db
 from app.jobq import enqueue
@@ -81,7 +82,11 @@ def _apply_filters(
     max_icp: float | None,
     has_domain: bool | None,
     has_buyers: bool | None,
+    imported: bool | None = None,
 ) -> Select:
+    if imported is not None:
+        on_a_list = Organization.id.in_(imported_ids())
+        stmt = stmt.where(on_a_list if imported else ~on_a_list)
     if q:
         # ILIKE with an escaped pattern; the value is always a bound parameter,
         # never interpolated into SQL.
@@ -129,6 +134,7 @@ def list_organizations(
     max_icp: float | None = Query(None, ge=0, le=100),
     has_domain: bool | None = Query(None),
     has_buyers: bool | None = Query(None),
+    imported: bool | None = Query(None, description="On a list the operator imported"),
     sort: str = Query("priority_score"),
     order: Literal["asc", "desc"] = Query("desc"),
 ) -> OrganizationListResponse:
@@ -137,7 +143,7 @@ def list_organizations(
 
     filters = dict(
         q=q, status=status, country=country, min_icp=min_icp, max_icp=max_icp,
-        has_domain=has_domain, has_buyers=has_buyers,
+        has_domain=has_domain, has_buyers=has_buyers, imported=imported,
     )
 
     count_stmt = _apply_filters(_live(select(func.count(Organization.id))), **filters)
