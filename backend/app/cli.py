@@ -629,6 +629,31 @@ def cmd_icp(args: argparse.Namespace) -> int:
         return 0
 
 
+def cmd_tidy(args: argparse.Namespace) -> int:
+    """Repair stored data. Without --yes, show the result and undo it."""
+    from app.ops import tidy
+
+    with session_scope() as session:
+        merged = tidy.merge_duplicate_people(session)
+        renamed, gone = tidy.repair_false_people(session)
+        titles = tidy.shorten_titles(session)
+        mailboxes = tidy.fix_shared_mailboxes(session)
+        jobs = tidy.clear_dead_jobs(session)
+        for label, rows in (
+            ("people merged", merged), ("names repaired", renamed),
+            ("false people deleted", gone), ("titles shortened", titles),
+            ("shared addresses settled", mailboxes),
+        ):
+            print(f"{label}: {len(rows)}")
+            for row in rows:
+                print(f"  {row}")
+        print(f"dead jobs cleared: {jobs}")
+        if not args.yes:
+            session.rollback()
+            print("nothing was changed; run again with --yes")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="app.cli", description=__doc__)
@@ -747,6 +772,10 @@ def main(argv: list[str] | None = None) -> int:
     brief_add.add_argument("--limit", type=int, default=50, help="company limit")
     brief_add.add_argument("--budget", type=float, default=0, help="spend cap (0 = free only)")
     brief.set_defaults(func=cmd_brief)
+
+    tidy = sub.add_parser("tidy", help="repair duplicate people, false names and dead jobs")
+    tidy.add_argument("--yes", action="store_true", help="write the changes")
+    tidy.set_defaults(func=cmd_tidy)
 
     icp = sub.add_parser("icp", help="inspect stored ICP profiles")
     icp_sub = icp.add_subparsers(dest="action", required=True)

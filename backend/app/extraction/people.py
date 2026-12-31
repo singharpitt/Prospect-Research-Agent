@@ -54,6 +54,16 @@ _NON_NAME_TOKENS = frozenset(
         "company", "our", "the", "and", "meet", "join", "view", "all",
         "leadership", "management", "board", "advisors", "investors",
         "linkedin", "twitter", "email", "phone", "download", "subscribe",
+        # Read live as people: "Agent Service", "Facebook Messenger", "Online
+        # Retail Brand", "Physical In-Person Verification", "Anonymous Media
+        # Publisher", "Features Jane Sampleton". None of these is a surname.
+        "service", "services", "facebook", "instagram", "messenger", "whatsapp",
+        "online", "retail", "verification", "verified", "anonymous", "publisher",
+        "features", "featured", "physical", "website", "customer", "customers",
+        "industries", "enterprises", "limited", "pvt", "solutions", "technologies",
+        "products", "quality", "certified", "registered", "address", "office",
+        "design", "editorial", "media", "plc", "notice", "pricing", "quotes",
+        "vat", "capacity", "europe", "transparent", "officer", "legal", "infectious",
     }
 )
 
@@ -126,7 +136,7 @@ _ROLE_LEADING_WORDS = frozenset(
         "brand", "community", "financial", "human", "customer", "client",
         "solution", "solutions", "systems", "software", "security", "delivery",
         "portfolio", "regional", "national", "global", "senior", "junior",
-        "assistant", "deputy", "interim", "acting", "lead", "staff",
+        "assistant", "deputy", "interim", "acting", "lead", "staff", "chief", "operating",
     }
 )
 
@@ -149,7 +159,7 @@ _NEVER_A_SURNAME = frozenset(
         "officer", "consultant", "strategist", "specialist", "analyst",
         "coordinator", "administrator", "supervisor", "intern", "assistant",
         "executive", "copywriter", "illustrator", "animator",
-        "researcher",
+        "researcher", "lead", "chair",
     }
 )
 
@@ -176,6 +186,15 @@ def looks_like_person_name(text: str | None) -> bool:
 
     # ALL CAPS is almost always a heading or a logo, not a name as written.
     if candidate == candidate.upper() and len(candidate) > 5:
+        return False
+
+    # "CMONoname Security": two words run together, the first an abbreviation.
+    # "McDonald" and "DeSilva" have one small letter before the capital.
+    # "FounderShaped By" is a role glued to the next word.
+    if any(
+        re.match(r"[A-Z]{3,}[a-z]|(?:Founder|Officer|Director|Manager)[A-Z]", t)
+        for t in tokens
+    ):
         return False
 
     lowered = {t.lower().strip(".") for t in tokens}
@@ -328,6 +347,8 @@ def extract_people_with_stats(
     for candidate in _from_dom(tree, source_url, stats, page_host):
         candidates.setdefault(_key(candidate), candidate)
     for candidate in _from_inline_text(tree, source_url):
+        candidates.setdefault(_key(candidate), candidate)
+    for candidate in _from_founder_sentences(tree, source_url, organization_name):
         candidates.setdefault(_key(candidate), candidate)
 
     # Drop anyone who works somewhere else. A testimonial credit has exactly
@@ -1435,6 +1456,93 @@ def _from_inline_text(tree: HTMLParser, source_url: str | None) -> list[BuyerCan
             )
         )
 
+    return found
+
+
+# --- Strategy 4: a sentence that says who founded or runs the company ------
+
+_HONORIFIC = r"(?:(?:Mr|Mrs|Ms|Dr|Shri|Sri|Smt|Er|Late)\.?\s+)?"
+_SENTENCE_NAME = (
+    # A full stop only after a short form: "Mohd.", "S." -- never "Gupta. It".
+    r"(?P<name>(?:(?:[A-ZÀ-Þ][a-zà-ÿ'’\-]{1,19}|[A-Z][a-z]{0,3}\.)\s+){1,3}"
+    r"[A-ZÀ-Þ][a-zà-ÿ'’\-]{1,19})"
+)
+_SENTENCE_ROLE = (
+    r"(?P<title>(?:[Cc]o-?)?[Ff]ounder(?:\s+(?:and|&)\s+(?:CEO|[Dd]irector|[Oo]wner))?"
+    r"|[Oo]wner|[Pp]roprietor|[Pp]roprietress|[Mm]anaging\s+[Dd]irector|CEO)"
+)
+_FOUNDER_SENTENCES = (
+    # "founded in 1984 by Shri Ram Prasad Gupta"
+    re.compile(
+        r"\b(?:founded|established|started|set\s+up)\s+(?:in\s+(?:the\s+year\s+)?\d{4}\s+)?by\s+"
+        r"(?:(?:our|its)\s+founder,?\s+)?" + f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME
+    ),
+    # "our founder, Mr. Anil Kumar" / "Proprietor: Anil Kumar"
+    re.compile(
+        r"\b(?:[Oo]ur|[Ii]ts|[Tt]he)\s+" + _SENTENCE_ROLE + r"\s*[,:]?\s+"
+        + f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME
+    ),
+    re.compile(
+        r"(?:^|[.\s])" + _SENTENCE_ROLE + r"\s*(?:[Nn]ame)?\s*[:\-–]\s*"
+        + f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME
+    ),
+    # "Mr. Anil Kumar is the founder"
+    re.compile(
+        f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME + r"\s+is\s+(?:the|our)\s+" + _SENTENCE_ROLE + r"\b"
+    ),
+)
+#: A sentence about this company, rather than about a client or a brand it sells.
+_OWN_COMPANY = re.compile(r"\b(?:we|our|us|the\s+company|the\s+firm)\b", re.IGNORECASE)
+
+
+def _from_founder_sentences(
+    tree: HTMLParser, source_url: str | None, organization_name: str | None
+) -> list[BuyerCandidate]:
+    """Owners named in prose: how small Indian makers usually introduce them.
+
+    The sentence must be about this company. "Founded by" on a client page names
+    somebody else's founder, and that is a wrong-employer record.
+    """
+    body = tree.body or tree.root
+    if body is None:
+        return []
+    text = _clean(body.text(deep=True, separator=" "))[:200_000]
+    own_words = {
+        w for w in normalize_org_name(organization_name or "").split() if len(w) >= 4
+    }
+    found = []
+    for pattern in _FOUNDER_SENTENCES:
+        for match in pattern.finditer(text):
+            # Somebody who has died cannot be written to.
+            if match["hon"].lower().startswith("late"):
+                continue
+            words = match["name"].split()
+            # The pattern takes up to four capitalised words and may run into
+            # the next sentence; trim from the end until it is a name.
+            while len(words) > 2 and not looks_like_person_name(" ".join(words)):
+                words.pop()
+            name = tidy_person_name(" ".join(words))
+            if not looks_like_person_name(name) or reads_as_prose(name):
+                continue
+            # From the last full stop that is not an abbreviation's.
+            before = re.split(r"(?<=[a-z]{3})[.!?]\s", text[max(0, match.start() - 200):match.start()])[-1]
+            around = before + text[match.start():match.end() + 80]
+            if not (
+                _OWN_COMPANY.search(around)
+                or any(w in normalize_org_name(around).split() for w in own_words)
+            ):
+                continue
+            title = match.groupdict().get("title") or "Founder"
+            classification = classify_title(title)
+            if not classification.is_buyer:
+                continue
+            found.append(BuyerCandidate(
+                full_name=name, title=normalize_title(title), classification=classification,
+                # As weak as other prose: right about the role, less so about
+                # whether the person is still there.
+                confidence=0.45, source_url=source_url, locator="founder sentence",
+                context=text[max(0, match.start() - 60):match.end() + 60],
+            ))
     return found
 
 

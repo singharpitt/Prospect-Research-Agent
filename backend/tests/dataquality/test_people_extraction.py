@@ -584,15 +584,16 @@ class TestFabricatedBuyersFromPageFurniture:
         tree = HTMLParser(f"<p><strong>{label}</strong>: some value</p>")
         assert _is_a_field_label(tree.css_first("strong")) is True
 
-    def test_a_label_that_reads_as_a_name_is_left_to_the_other_guards(self):
-        # "VAT ID No" is shaped like a name, and the label rule deliberately
-        # defers on anything that is -- otherwise it would drop the ordinary
-        # "<strong>Jane Smith</strong>: CEO" team card, which it did.
-        # Suppression still happens, one layer further on.
+    def test_a_label_is_told_from_a_name_by_the_name_check(self):
+        # The label rule defers to the name check, or it would drop the ordinary
+        # "<strong>Jane Smith</strong>: CEO" team card, which it did. "VAT ID
+        # No" used to pass that check; "vat" is now known not to be a name.
         from app.extraction.people import _is_a_field_label, extract_people_with_stats
         from selectolax.parser import HTMLParser
 
         tree = HTMLParser("<p><strong>VAT ID No</strong>: DE29 4955 956</p>")
+        assert _is_a_field_label(tree.css_first("strong")) is True
+        tree = HTMLParser("<p><strong>Jane Smith</strong>: CEO</p>")
         assert _is_a_field_label(tree.css_first("strong")) is False
 
         html = (
