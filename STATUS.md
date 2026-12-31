@@ -1,7 +1,7 @@
 # System Status — Prospect Research Agent
 
-**Last updated:** 2026-09-05 · measured live
-**Verdict: Production V1 is NOT complete.** See §11 for the open gates.
+**Last updated:** 2026-12-31 · sections 3, 4, 6, 13 and 15 measured live
+**Verdict: works on this laptop for one operator. Not deployed, and production V1 is not complete.** See §11 for the open gates.
 
 ---
 
@@ -12,7 +12,7 @@
 | [1](#1-what-this-is) | What this is | [8](#8-architecture) | Architecture |
 | [2](#2-running-it) | Running it | [9](#9-crawl-safety) | Crawl safety |
 | [3](#3-the-funnel) | The funnel | [10](#10-cost) | Cost |
-| [4](#4-why-103-buyers-are-unreachable) | Why 103 are unreachable | [11](#11-gates) | Gates |
+| [4](#4-why-394-buyers-are-not-ready) | Why 394 are not ready | [11](#11-gates) | Gates |
 | [5](#5-the-contact-waterfall) | The contact waterfall | [12](#12-defects-worth-naming) | Defects worth naming |
 | [6](#6-source-yield) | Source yield | [13](#13-known-data-quality-gaps) | Data-quality gaps |
 | [7](#7-whats-being-built-next) | What's next | [14](#14-roadmap) | Roadmap · [15](#15-git) Git |
@@ -62,18 +62,18 @@ Two rules shape everything downstream:
 docker compose up -d                                        # start everything
 docker compose run --rm api python -m app.cli stats         # funnel summary
 docker compose run --rm api python -m app.cli contact-gaps  # why buyers are unreachable
-docker compose run --rm api python -m app.cli validate       # 22 data invariants
+docker compose run --rm api python -m app.cli validate       # 28 data invariants
 docker compose run --rm api python -m app.cli coverage       # field-level coverage
 docker compose run --rm api python -m app.cli backup --verify   # backup + restore-test
-docker compose run --rm api python -m pytest -q             # 903 tests
+docker compose run --rm api python -m pytest -q             # 1,732 tests
 ```
 
-**To see the data:** UI → *Prospects*, one row per person. The table
+**To see the data:** UI → *People*, one row per person. The table
 distinguishes a **person email** from a **company mailbox**, and an
 **observed** address from an **inferred** one, on the row itself — a shared
 mailbox is not a way to reach a person and must not read like one.
 
-UI → *Contact queue* is the work list: every buyer we have identified and
+UI → *Home* and *Review* are the work list: every buyer we have identified and
 cannot reach, with the gap, the strategies already attempted, the requests
 spent, and what would change it. Gaps that no further crawling can close are
 styled as finished rather than pending. Click any row for the
@@ -89,100 +89,37 @@ this machine.
 
 ## 3. The funnel
 
-Measured live from the database on 2026-09-05.
+Measured live from the database on 2026-12-31.
 
 ```
- 93  organizations discovered      (43 baseline+imprint · 50 DBA pilot)
- 91  domains verified
- 82  organizations qualified
-109  buyers identified
+439  organizations            (358 qualified · 59 rejected · 22 active)
+425  buyers identified
 ─────────────────────────────────────
-  6  ACCEPTED PROSPECTS
- 89  company contact only
- 14  no contact
+ 31  ACCEPTED PROSPECTS       (7.3% of buyers)
+352  company contact only
+ 33  no contact
+  9  insufficient evidence
 ```
 
-| Conversion | Rate |
+| Field | Coverage |
 |---|---|
-| organization → qualified | 88% |
-| qualified → ≥1 buyer | 37% |
-| **buyer → person contact** | **5.5%** |
-| **buyer → accepted prospect** | **5.5%** |
+| Buyer has an own email address | 42 of 425 (39 published, 3 inferred) |
+| Buyer has a LinkedIn URL | 50 of 425 |
+| Buyer has a direct phone | **0 of 425** |
+| Company has a phone | 287 of 439 |
+| Company has a mailbox | 230 of 439 |
 
-**The ratio got worse again, and that is the honest reading.** The DBA pilot
-(§6) added 50 organizations and 29 real buyers and produced **zero** person
-contacts. The buyers are real; the ratio is the truth about them, and they are
-left visible rather than removed to flatter the number.
+## 4. Why 394 buyers are not ready
 
-### The six that work, end to end
+| Group | Buyers | More work helps? |
+|---|---:|---|
+| Nothing published | 230 | **No.** Every free strategy ran and found nothing |
+| More work | 146 | Yes. 117 need one more observed address at the company |
+| No email at the company | 18 | **No.** The domain accepts no mail; use another channel |
 
-| Person | Organization | Contact | How it was obtained |
-|---|---|---|---|
-| Jason Fried | 37Signals | `jason@basecamp.com` | observed on a sibling domain |
-| Jeremy Keith | Clearleft | `jeremy@adactio.com` | company page → personal site |
-| Chris How | Clearleft | `chrishow101@gmail.com` | personal site |
-| Louise Ash | Clearleft | `louise.ash@clearleft.com` | employer person page |
-| Richard Rutter | Clearleft | clagnut.com | personal site, non-email |
-| André Hellmann | Netzstrategen | `andre@netzstrategen.com` | employer page |
-
-**Five of six were published by the person, not the company.** That is the
-finding five separate source experiments now agree on.
-
-## 4. Why 103 buyers are unreachable
-
-`contact-gaps` runs a diagnosis over every buyer without a usable contact and
-answers one question: *would more work help?*
-
-| Gap | N | Share | More work? |
-|---|---|---|---|
-| `no_public_contact` | 60 | 58% | **No.** Every free strategy ran and found nothing |
-| `pattern_undetermined` | 34 | 33% | Yes — one more observed address at that domain |
-| `domain_accepts_no_mail` | 9 | 9% | **No.** No email is possible; another channel or nothing |
-
-**34 of the 103 are still actionable**, and every one of them needs the same
-thing: a single observed address at that domain from which a pattern can be
-learned. The operator can see which, per person, in the contact queue (§2).
-
-Note what `pattern_undetermined` does *not* license. A learned pattern produces
-an **inferred** address, which is never recorded as observed and never accepted
-as a person's email on a catch-all domain. Closing all 34 would not produce 34
-accepted prospects.
-
-**This is the finding, and it is uncomfortable.** thoughtbot, PostHog, Plausible,
-Dropbox, Stripe, Redgate, Scandit and now 50 DBA member agencies publish **no
-personal contact details anywhere on their own sites** — not on team, about, author or contact pages.
-Crawling harder is not the answer. It was tested, and it is not the answer.
-
-### The claim was audited, not trusted
-
-96% terminal is convenient enough to be suspicious. A weak waterfall wearing an
-honest-sounding label looks identical to a strong one from the outside, so the
-claim was checked **against the stored bytes**: every fetched page of every
-qualified organization re-scanned for anything address-shaped that never
-reached the `emails` table.
-
-Nine candidates surfaced. All nine were correctly excluded:
-
-| Found in the bytes | What it actually is |
-|---|---|
-| `bocoup@fosstodon.org` | a Mastodon handle |
-| `construction-hero@2x.jpg`, `half-carrot@3x-…png` | retina image filenames |
-| `jane.diaz@stripe.com`, `name@company.com`, `jennyforrest@gmail.com` | documentation placeholders |
-| `partnerprogram@`, `northerneuropesales@red-gate.com` | role mailboxes |
-
-**No real personal address had been dropped.** The 96% is a measurement, not a
-label. (D-034)
-
-### Diagnosis vocabulary
-
-The full set, so a gap is never a shrug: `RESOLVED`,
-`PATTERN_KNOWN_NOT_APPLIED`, `PATTERN_UNDETERMINED`, `COMPANY_MAILBOX_ONLY`,
-`NO_ADDRESS_ON_FETCHED_PAGES`, `PERSON_PAGE_NOT_FETCHED`, `SITE_BARELY_CRAWLED`,
-`ADDRESS_REJECTED`, `DOMAIN_ACCEPTS_NO_MAIL`, `NOT_ATTEMPTED`,
-`NO_PUBLIC_CONTACT`. Each carries a remedy string. Only `NO_PUBLIC_CONTACT` is
-terminal, and it is gated on the waterfall having actually run to exhaustion.
-
----
+The finding from September stands on a corpus four times larger: small
+companies publish their people and one shared inbox, not their people's own
+addresses. The company phone and mailbox are the realistic route to most buyers.
 
 ## 5. The contact waterfall
 
@@ -236,32 +173,23 @@ most consumer connections, and many providers accept everything anyway.
 
 ## 6. Source yield
 
-The metric that decides where effort goes. Attributed to the source that
-**discovered** each organization. Measured live 2026-09-05.
+Attributed to the source that discovered each organization. Measured 2026-12-31.
 
-| Source | Kind | Orgs | Qual | Requests | Buyers | Person contacts | **Accepted** | **Acc/req** |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `operator_list` | manual, small companies | 10 | 7 | 57 | 19 | 5 | **5** | **0.0877** |
-| `imprint_pilot_de` | German imprints | 20 | 18 | 57 | 35 | 1 | **1** | 0.0175 |
-| `dba_directory` | association directory | 50 | 41 | 116 | 29 | 0 | **0** | 0.0000 |
-| `greenhouse` | ATS boards | 13 | 10 | 41 | 26 | 0 | **0** | 0.0000 |
+| Source | Buyers | Accepted | Rate |
+|---|---:|---:|---:|
+| `operator_list` | 20 | 5 | 25% |
+| `dba_directory` | 231 | 18 | 8% |
+| `imprint_scale_de` | 67 | 4 | 6% |
+| Prayagraj brief | 35 | 2 | 6% |
+| `imprint_pilot_de` | 39 | 2 | 5% |
+| `greenhouse` | 33 | 0 | 0% |
 
-**The finding this table exists to show:** every source discovers organizations
-and finds buyers. Only one produces reachable people, and it is the hand-written
-domain list — which is not an automated source at all.
+10 of the Prayagraj brief's 35 buyers were false names and are marked "not a
+fit". No search service is connected, so a brief reads only pasted websites.
 
-Note that **buyers/request does not predict accepted/request.** Greenhouse has
-the highest buyer density in the table and has never produced a prospect. Buyer
-count is not a proxy for yield, which is why it is not the metric.
-
-The DBA pilot (`DBA_PILOT_RESULTS.md`) is the most recent and most complete
-test: one request bought 302 correctly-typed agencies, 61% of qualified ones
-published a people page, and **zero** published a person's contact details.
-That is now **five sources** hitting the identical wall — ATS companies, German
-imprints, personal sites, speaker pages, and agency directories — which no
-longer supports "we have not found the right source yet".
-
----
+A hand-checked list built outside the application holds 422 entries from the
+Prayagraj region, 406 with a phone. It came mostly from two association
+directories. It is **not** in the database.
 
 ## 7. What's being built next
 
@@ -619,20 +547,22 @@ rows pointing at one file. Filenames now carry a collision-proof suffix.
 
 ---
 
-## 13. Known data-quality gaps
-
-Recorded rather than quietly tolerated.
+## 13. Known gaps
 
 | Gap | Detail |
 |---|---|
-| **Headcount is observed nowhere** | **0 of 93** organizations have an `employee_count`. The ICP's size criterion is therefore a proxy on every single row, and `size_band` reads "unknown" for the entire corpus |
-| **45 of 100 ICP points are ATS-only** | `hiring_signal` (25) and `function_fit` (20) are unreachable without job postings, so the score measures ATS participation rather than fit. Every organization that ever produced a prospect scores 23–38; every one scoring 70+ has produced none (D-049) |
-| Country is now mostly known | 70 of 93 have a `country_code` — improved by the DBA cohort, which the association states as GB. Recorded as a weak hint, never as fact |
-| 3 organizations stuck `active` | Neither qualified nor rejected — they need re-scoring. All three produced accepted prospects, which is its own comment on the scorer |
-| Evidence archive never restored | §11. An untested backup is not a verified backup |
-| Test suite shares a database | D-054. An interrupted run leaves locks that deadlock the next one |
-
----
+| **No web search** | `SEARCH_PROVIDER` is empty. Briefs cannot find companies by themselves |
+| **No contact-list import** | A brief accepts websites only. Businesses with a phone but no website cannot enter the system |
+| **No outreach tracking** | Review decisions are keep, research and not a fit. Nothing records a call, a reply or a follow-up |
+| Founders named in prose are missed | 15 of 43 names in the first Prayagraj list were found by hand on sites the reader had already read |
+| False names from page text | 10 of 35 buyers in the Prayagraj brief |
+| ICP score fits the wrong companies | 45 of 100 points need job postings (D-049); small factories cannot earn them |
+| Headcount is almost never observed | 6 of 439 organizations |
+| Country is missing | 81 of 439 organizations |
+| Two failing data checks | One company mailbox is stored as a person's address (critical); one title is too long (medium) |
+| Seven duplicate people | Same person and company under two titles, created before the identity fix |
+| 54 dead jobs | Old failures, mostly from the `Infinity` intake defect that is now fixed |
+| Backups stay on one machine | 40 database backups, all restore-checked. 40 evidence backups, **never** restore-tested |
 
 ## 14. Roadmap
 
@@ -659,10 +589,11 @@ queued as buyer/organization sources, not as contact sources.
 
 ## 15. Git
 
-**42 commits, none pushed** to
-`git@github.com:singharpitt/Prospect-Research-Agent.git`.
+Remote: `git@github.com:singharpitt/Prospect-Research-Agent.git`.
+Branch `ui-redesign` is 14 commits ahead of `main`. `main` and `reimagine` are
+pushed; the four `ui-redesign` commits exist only on this laptop.
 
-Held deliberately. **Git history is not evidence that an implementation is
+**Git history is not evidence that an implementation is
 complete**, and nothing will be pushed merely because commits exist.
 
 An independent review has now run against the DBA pilot's changes and found
@@ -676,20 +607,20 @@ gate requires.
 
 | | |
 |---|---|
-| Backend | 72 files · ~20,600 lines |
-| Tests | 34 files · ~8,700 lines · **1281 passing, 0 failing** (9 network-marked deselected) |
-| Frontend | 15 files · ~4,000 lines |
-| Database | 24 tables · 93 organizations · 109 buyers |
-| Live invariants | **26, no violations** |
+| Backend | 96 files · ~26,800 lines |
+| Tests | 1,732 collected. The full suite last passed after the redesign on 2026-12-29, except two live-network files that were not run |
+| Frontend | ~3,600 lines |
+| Database | 28 tables · 439 organizations · 425 buyers |
+| Live invariants | 28 checked, **2 violations** (§13) |
 | Decisions documented | 57 (D-001…D-057) |
 
 ---
 
 ## Reading this file
 
-Sections 2–6 and 13 are measured from the live database and container state
-each time a status refresh is requested. Sections 7–12, 14 and 15 are
-judgements kept alongside them.
+Sections 3, 4, 6, 13 and 15 are measured each time a status refresh is
+requested. The other sections are judgements, and some of their figures date
+from September 2026.
 
 If a number here disagrees with the running system, **the system is right and
 this file is stale** — ask for a status refresh.
