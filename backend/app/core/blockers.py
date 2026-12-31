@@ -18,7 +18,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.contact_diagnostics import BuyerDiagnosis, ContactGap, diagnose_all
-from app.models.base import BuyerTier, ProspectStatus
+from app.models.base import BuyerTier, OrgStatus, ProspectStatus
+from app.models.organization import Organization
 from app.models.person import Person
 from app.models.prospect import Prospect
 from app.models.review import PersonReview, ReviewDecision
@@ -127,8 +128,12 @@ def classify_buyers(session: Session) -> dict[uuid.UUID, Blocker]:
     }
     organization_of = dict(
         session.execute(
-            select(Person.id, Person.organization_id).where(
-                Person.buyer_tier != BuyerTier.NON_BUYER
+            select(Person.id, Person.organization_id)
+            .join(Organization, Organization.id == Person.organization_id)
+            .where(
+                Person.buyer_tier != BuyerTier.NON_BUYER,
+                # The operator set these companies aside.
+                Organization.status != OrgStatus.ARCHIVED,
             )
         ).all()
     )
@@ -143,6 +148,8 @@ def classify_buyers(session: Session) -> dict[uuid.UUID, Blocker]:
             )
 
     for diagnosis in diagnose_all(session):
+        if diagnosis.person_id not in organization_of:
+            continue
         prospect = prospects.get(diagnosis.person_id)
         if prospect is not None and prospect.status == ProspectStatus.SUPPRESSED:
             continue

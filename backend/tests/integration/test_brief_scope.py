@@ -389,3 +389,15 @@ def test_a_bare_number_is_read_in_the_briefs_country(db):
     assert [p.e164 for p in extract_contact_details(html, country_hint=country).phones] == [
         "+918043890266"
     ]
+
+
+def test_a_company_set_aside_leaves_the_results(db):
+    brief = _brief(db)
+    _company(db, brief, "Keep Works")
+    away = _company(db, brief, "Far Works")
+    away.status = OrgStatus.ARCHIVED
+    db.flush()
+    left_out = {c.organization.canonical_name: c.excluded_because
+                for c in brief_results(db, brief).companies}
+    assert left_out["Keep Works"] is None
+    assert "outside the area" in left_out["Far Works"]

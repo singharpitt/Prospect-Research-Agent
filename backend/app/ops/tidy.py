@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 
 from app.core.buyer import classify_title
 from app.core.normalize import normalize_person_name, split_person_name
-from app.extraction.people import _MAX_TITLE_WORDS_IN_PROSE, looks_like_person_name
+from app.extraction.people import (
+    _MAX_TITLE_WORDS_IN_PROSE, looks_like_person_name, name_in_title,
+)
 from app.jobq import enqueue
 from app.models.base import JobStatus
 from app.models.evidence import Evidence
@@ -98,10 +100,15 @@ def _name_inside(text: str) -> str | None:
 
 def repair_false_people(session: Session) -> tuple[list[str], list[str]]:
     """Returns what was renamed and what was deleted."""
-    wrong = [p for p in session.scalars(select(Person)) if not looks_like_person_name(p.full_name)]
+    wrong = [
+        p for p in session.scalars(select(Person))
+        if not looks_like_person_name(p.full_name) or name_in_title(p.title_raw)
+    ]
     renamed, gone = [], []
     for person in wrong:
-        name = _name_inside(person.full_name)
+        # "Get Directions", titled "Asha Verma (Owner)": the title has the name.
+        titled = name_in_title(person.title_raw)
+        name = titled[0] if titled else _name_inside(person.full_name)
         taken = name and session.scalar(select(Person.id).where(
             Person.organization_id == person.organization_id,
             Person.normalized_name == normalize_person_name(name)))
@@ -109,6 +116,8 @@ def repair_false_people(session: Session) -> tuple[list[str], list[str]]:
             renamed.append(f"{person.full_name} -> {name}")
             person.full_name, person.normalized_name = name, normalize_person_name(name)
             person.first_name, person.last_name = split_person_name(name)
+            if titled:
+                person.title_raw = titled[1]
         else:
             gone.append(person)
     session.flush()

@@ -64,6 +64,9 @@ _NON_NAME_TOKENS = frozenset(
         "products", "quality", "certified", "registered", "address", "office",
         "design", "editorial", "media", "plc", "notice", "pricing", "quotes",
         "vat", "capacity", "europe", "transparent", "officer", "legal", "infectious",
+        "directions", "reach", "select", "type", "importer", "wholesale", "leather",
+        "machinery", "works", "influence", "manufacturer", "manufacturing", "unit",
+        "retailer", "ceramic",
     }
 )
 
@@ -253,6 +256,26 @@ _FILE_EXTENSION = re.compile(
 )
 
 
+_NAME_THEN_ROLE = re.compile(r"\s*([^()\d]{5,60}?)\s*\(([^()]{2,60})\)\s*")
+
+
+def name_in_title(title: str | None) -> tuple[str, str] | None:
+    """"Asha Verma (Owner)" is a person and their role, not a title.
+
+    Supplier pages write it this way under a heading such as "Get Directions",
+    and the heading was being stored as the person.
+    """
+    match = _NAME_THEN_ROLE.fullmatch(title or "")
+    if match is None:
+        return None
+    name, role = tidy_person_name(match[1]), match[2].strip()
+    if name.isupper():
+        name = name.title()
+    if not looks_like_person_name(name) or not classify_title(role).is_buyer:
+        return None
+    return name, role
+
+
 def _clean(text: str | None) -> str:
     """Collapse whitespace, and drop an image extension that reached the text.
 
@@ -348,8 +371,19 @@ def extract_people_with_stats(
         candidates.setdefault(_key(candidate), candidate)
     for candidate in _from_inline_text(tree, source_url):
         candidates.setdefault(_key(candidate), candidate)
+    for candidate in _from_name_then_role(tree, source_url, page_host):
+        candidates.setdefault(_key(candidate), candidate)
     for candidate in _from_founder_sentences(tree, source_url, organization_name):
         candidates.setdefault(_key(candidate), candidate)
+
+    for candidate in list(candidates.values()):
+        found = name_in_title(str(candidate.extras.get("raw_title") or candidate.title or ""))
+        if found:
+            del candidates[_key(candidate)]
+            candidate.full_name, candidate.title = found
+            candidate.extras["raw_title"] = found[1]
+            candidate.classification = classify_title(found[1])
+            candidates.setdefault(_key(candidate), candidate)
 
     # Drop anyone who works somewhere else. A testimonial credit has exactly
     # the shape of a team heading, and attributing a quoted customer to the
@@ -1493,6 +1527,27 @@ _FOUNDER_SENTENCES = (
 )
 #: A sentence about this company, rather than about a client or a brand it sells.
 _OWN_COMPANY = re.compile(r"\b(?:we|our|us|the\s+company|the\s+firm)\b", re.IGNORECASE)
+
+
+def _from_name_then_role(
+    tree: HTMLParser, source_url: str | None, page_host: str | None
+) -> list[BuyerCandidate]:
+    """An element that says only "Asha Verma (Owner)", as supplier pages do."""
+    out = []
+    for node in tree.css("p, span, div, li, td, strong, b, h3, h4, h5"):
+        text = _clean(node.text(deep=True, separator=" "))
+        found = name_in_title(text) if len(text) <= 120 else None
+        if found:
+            name, role = found
+            out.append(BuyerCandidate(
+                full_name=name, title=normalize_title(role), classification=classify_title(role),
+                confidence=0.6, source_url=source_url, locator="name (role)", context=text,
+                extras={
+                    "raw_title": role, "pair_in_one_element": True,
+                    "in_quotation_context": _is_third_party_credit(node, role, page_host),
+                },
+            ))
+    return out
 
 
 def _from_founder_sentences(

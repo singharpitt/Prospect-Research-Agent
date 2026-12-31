@@ -275,6 +275,8 @@ class BriefResults:
 def _company_verdict(
     session: Session, brief: Brief, org: Organization, size: str
 ) -> tuple[float | None, str | None]:
+    if org.status == OrgStatus.ARCHIVED:
+        return org.icp_score, "Set aside: outside the area you asked for"
     filters = brief.company_filters or {}
     name = org.canonical_name.lower()
     for word in filters.get("name_excludes") or []:

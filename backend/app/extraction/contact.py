@@ -51,6 +51,9 @@ _PHONE_CANDIDATE_RE = re.compile(
     r"(?:\+|00)\d[\d\s().\-]{6,20}\d|\(?\d{2,5}\)?[\s.\-]\d{3,4}[\s.\-]\d{3,5}"
 )
 
+#: "01-07-2017", the GST date on every supplier page, is a valid Italian number.
+_DATE = re.compile(r"\d{1,2}[-/. ]\d{1,2}[-/. ](?:19|20)\d{2}")
+
 # Sequences that match the loose pattern but are not phone numbers.
 # Company registration numbers, VAT numbers and IBANs have the same shape as
 # phone numbers and sit next to them in footers. Observed live: a UK company
@@ -118,7 +121,10 @@ def parse_phone(
 
     regions: list[str | None] = [None]  # try as an international number first
     regions += hint_regions or []
-    regions += [r for r in DEFAULT_REGIONS if r not in (hint_regions or [])]
+    # Where the country is known, digits that are no number there are not a
+    # foreign number either: Indian mobiles were being stored as French ones.
+    if not hint_regions:
+        regions += DEFAULT_REGIONS
 
     for region in regions:
         try:
@@ -172,7 +178,8 @@ def _match_numbers_in(
     # reading and is tried first.
     regions: list[str | None] = [None]
     regions += [r for r in hint_regions if r]
-    regions += [r for r in DEFAULT_REGIONS if r not in hint_regions]
+    if len(regions) == 1:
+        regions += DEFAULT_REGIONS
 
     for region in regions:
         try:
@@ -189,6 +196,8 @@ def _match_numbers_in(
             continue
 
         for match in matches:
+            if _DATE.fullmatch(match.raw_string.strip()):
+                continue
             number = match.number
             if not phonenumbers.is_valid_number(number):
                 continue

@@ -2,7 +2,9 @@
 
 import pytest
 
-from app.extraction.people import extract_people, looks_like_person_name
+from app.extraction.people import (
+    extract_people, extract_people_with_stats, looks_like_person_name, name_in_title,
+)
 
 
 def _names(text, company="Ganga Castings"):
@@ -44,3 +46,21 @@ def test_page_words_are_not_people(text):
 ])
 def test_real_names_still_pass(text):
     assert looks_like_person_name(text)
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Asha Verma (Owner)", ("Asha Verma", "Owner")),
+    ("ASHA VERMA (CEO)", ("Asha Verma", "CEO")),
+    ("Managing Director (Sales)", None),
+    ("Owner", None),
+    ("Asha Verma (Bhadohi)", None),
+])
+def test_a_title_can_hold_the_name(title, expected):
+    assert name_in_title(title) == expected
+
+
+def test_the_heading_above_a_name_is_not_the_person():
+    html = "<div><h4>Get Directions</h4><p>Asha Verma (Owner)</p></div>"
+    people, _ = extract_people_with_stats(
+        html, source_url="https://ganga.example/contact", organization_name="Ganga Castings")
+    assert [(p.full_name, p.title) for p in people] == [("Asha Verma", "Owner")]
