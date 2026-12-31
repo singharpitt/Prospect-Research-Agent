@@ -187,6 +187,10 @@ def looks_like_person_name(text: str | None) -> bool:
     if not 2 <= len(tokens) <= 4:
         return False
 
+    # "I'm Jane", "Hello Jane": a greeting, with only a first name in it.
+    if re.match(r"(?:i|i['’]m|hi|hello|meet|hey)\b", candidate, re.IGNORECASE):
+        return False
+
     # ALL CAPS is almost always a heading or a logo, not a name as written.
     if candidate == candidate.upper() and len(candidate) > 5:
         return False
@@ -1523,6 +1527,19 @@ _FOUNDER_SENTENCES = (
     # "Mr. Anil Kumar is the founder"
     re.compile(
         f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME + r"\s+is\s+(?:the|our)\s+" + _SENTENCE_ROLE + r"\b"
+    ),
+    # "I'm Jane Smith, and I started ...": how small shops introduce themselves.
+    # The second half matters: a reviewer also says who they are.
+    re.compile(
+        r"\b(?:I['’]m|I\s+am|[Mm]y\s+name\s+is|[Mm]y\s+name['’]s)\s+"
+        + f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME
+        + r"(?=[^.!?]{0,160}\b(?:founder|owner|founded|started|created|set\s+up|launched"
+        r"|maker\s+behind)\b)"
+    ),
+    # "Jane Smith, founder of Acme"
+    re.compile(
+        f"(?P<hon>{_HONORIFIC})" + _SENTENCE_NAME
+        + r"\s*,\s*(?:the\s+)?" + _SENTENCE_ROLE + r"\s+of\b"
     ),
 )
 #: A sentence about this company, rather than about a client or a brand it sells.

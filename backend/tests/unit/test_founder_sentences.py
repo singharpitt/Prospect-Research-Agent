@@ -34,7 +34,7 @@ def test_the_dead_other_companies_and_non_names_are_not(text):
 
 @pytest.mark.parametrize("text", [
     "Agent Service", "Facebook Messenger", "CMONoname Security", "Registered Address",
-    "Online Retail Brand", "Legal Notice", "VAT ID No", "FounderShaped By", "Culture Lead",
+    "I'm Jane", "I’m Jane", "Hi. I’m Jane", "Online Retail Brand", "Legal Notice", "VAT ID No", "FounderShaped By", "Culture Lead",
 ])
 def test_page_words_are_not_people(text):
     assert not looks_like_person_name(text)
@@ -64,3 +64,17 @@ def test_the_heading_above_a_name_is_not_the_person():
     people, _ = extract_people_with_stats(
         html, source_url="https://ganga.example/contact", organization_name="Ganga Castings")
     assert [(p.full_name, p.title) for p in people] == [("Asha Verma", "Owner")]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Hi, I'm Jane Sampleton and I started our candle shop at my kitchen table.",
+     ["Jane Sampleton"]),
+    ("My name is Jane Sampleton, owner of Ganga Castings.", ["Jane Sampleton"]),
+    ("Jane Sampleton, founder of Ganga Castings, still pours every one.",
+     ["Jane Sampleton"]),
+    # A customer, and somebody else's founder.
+    ("I'm Jane Sampleton and I love our new candle.", []),
+    ("Jane Sampleton, founder of Bluestar Pumps, spoke in May.", []),
+])
+def test_a_shop_owner_speaking_for_themselves(text, expected):
+    assert [name for name, _title in _names(text)] == expected

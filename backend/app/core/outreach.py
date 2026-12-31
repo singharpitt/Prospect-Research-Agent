@@ -159,7 +159,8 @@ def load_targets(
         detail = evidence.value_json or {}
         if target is None:
             continue
-        target.imported = True
+        # An owner read off a shop's own page is a fact about it, not a list entry.
+        target.imported = target.imported or evidence.collector != "operator.owner"
         target.found_in = target.found_in or detail.get("found_in")
         if not name or normalize_person_name(name) in blocked["person"]:
             continue
