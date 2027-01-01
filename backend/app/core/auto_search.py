@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.acquisition.http import FetchError, fetch
@@ -24,11 +24,12 @@ from app.jobq import enqueue
 from app.jobq.keys import evaluate_organization
 from app.logging_setup import get_logger
 from app.models.auto_search import AutoSearch
-from app.models.base import JobStatus, OrgStatus
+from app.models.base import Contactability, JobStatus, OrgStatus, ProspectStatus
 from app.models.brief import Brief, BriefStatus
 from app.models.ops import Job
 from app.models.organization import Organization
 from app.models.person import Email, Person
+from app.models.prospect import Prospect
 
 log = get_logger(__name__)
 
@@ -173,6 +174,10 @@ def _drop_foreign_mailboxes(session: Session, org: Organization) -> None:
         if not mailbox_is_theirs(name, email.address, org.primary_domain)
     ]
     for email in wrong:
+        # Accepted only because of this address; the recheck below decides again.
+        session.execute(update(Prospect).where(Prospect.email_id == email.id).values(
+            status=ProspectStatus.MISSING_CONTACT, contactability=Contactability.NONE,
+            email_id=None, email_address=None, email_status=None, email_acquisition=None))
         session.delete(email)
     if wrong:
         enqueue(session, "prospect.evaluate", {"organization_id": str(org.id)},

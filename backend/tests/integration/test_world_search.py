@@ -196,6 +196,7 @@ def test_reading_sets_aside_only_what_shows_no_sign_of_the_country(api, db, tmp_
 def test_a_partners_address_is_not_kept_as_a_persons_own(api, db):  # noqa: F811
     from app.models.base import EmailStatus
     from app.models.person import Email, Person
+    from app.models.prospect import Prospect
     org = _org(db, "Invented One", primary_domain="one.de")
     person = Person(organization_id=org.id, full_name="Sam Sample", normalized_name="sam sample")
     db.add(person)
@@ -204,6 +205,12 @@ def test_a_partners_address_is_not_kept_as_a_persons_own(api, db):  # noqa: F811
         db.add(Email(person_id=person.id, organization_id=org.id, address=address,
                      local_part=address.split("@")[0], domain=address.split("@")[1],
                      status=EmailStatus.UNKNOWN))
+    db.flush()
+    partner = db.scalar(select(Email).where(Email.address == "other@partner.example"))
+    prospect = Prospect(person_id=person.id, organization_id=org.id, email_id=partner.id,
+                        status="accepted", full_name="Sam Sample", company_name="Invented One",
+                        email_address=partner.address, contactability="person_email")
+    db.add(prospect)
     brief = db.get(Brief, __import__("uuid").UUID(_brief(db, "World: Germany", org)))
     brief.geography = {"country": "DE"}
     db.commit()
@@ -215,6 +222,8 @@ def test_a_partners_address_is_not_kept_as_a_persons_own(api, db):  # noqa: F811
     auto_search.after_reading(db, brief)
     assert left() == ["office@one.de", "sam.private@mail.example"]
     assert db.scalar(select(Job.id).where(Job.job_type == "prospect.evaluate"))
+    db.refresh(prospect)
+    assert (prospect.status, prospect.email_address) == ("missing_contact", None)
 
 
 def _found(db, industry, country, *domains, city=""):
