@@ -2,9 +2,16 @@
 # Resource limits are deliberate: the dev machine has a 24 GB ceiling (see PROPOSED_FLOW.md).
 name: pra
 
+# These programs read pages written by strangers. If one is ever tricked, it
+# holds no system rights and cannot gain any.
+x-locked: &locked
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
 services:
   db:
     image: postgres:17-alpine
+    security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
@@ -42,6 +49,7 @@ services:
           cpus: "4"
 
   api:
+    <<: *locked
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -78,6 +86,7 @@ services:
           cpus: "2"
 
   worker:
+    <<: *locked
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -124,6 +133,7 @@ services:
           cpus: "4"
 
   ui:
+    <<: *locked
     build:
       context: ./frontend
       dockerfile: Dockerfile

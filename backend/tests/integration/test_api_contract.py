@@ -230,7 +230,7 @@ class TestTheFrontendAndBackendAgree:
     def test_the_frontend_asks_for_paths_that_exist(self, db):
         app, _, _ = _client(db)
         published = {
-            self._shape(route.path) for route in app.routes if hasattr(route, "path")
+            self._shape(path) for path in app.openapi()["paths"]
         }
         missing = [p for p in self._frontend_paths() if self._shape(p) not in published]
         assert not missing, (

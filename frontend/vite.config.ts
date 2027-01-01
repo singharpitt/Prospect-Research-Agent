@@ -44,6 +44,12 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     port: 5173,
+    // No other website may show this one inside a frame and steal clicks.
+    headers: {
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
     proxy: {
       "/api": authenticatedProxy(),
       "/health": authenticatedProxy(),
