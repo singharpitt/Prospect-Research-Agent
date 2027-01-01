@@ -10,7 +10,7 @@ import re
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,6 +26,10 @@ from app.models.prospect import Prospect
 LISTED_PERSON = "organization.listed_person"
 IMPORT_PREFIX = "import:"
 USABLE = ("deliverable", "accept_all", "unknown")
+BRIEF_PREFIX = "brief:"
+#: New companies offered in one day, so a day's list can be finished.
+NEW_PER_DAY = 20
+_LIMITED = re.compile(r"\b(?:ltd|limited|llp|plc|pvt)\b", re.IGNORECASE)
 VIEWS = ("due", "new", "later", "interested", "done")
 
 
@@ -53,10 +57,30 @@ class Target:
     contacts: list[Contact] = field(default_factory=list)
     #: On a list the operator imported.
     imported: bool = False
+    #: Briefs that found this company.
+    briefs: set[uuid.UUID] = field(default_factory=set)
     #: Where that list says the entry came from.
     found_in: str | None = None
     events: list[ContactEvent] = field(default_factory=list)
     suppressed: set[str] = field(default_factory=set)
+
+    @property
+    def limited(self) -> bool:
+        """Its name or its pages show a limited company. False means not shown."""
+        org = self.organization
+        return bool(_LIMITED.search(f"{org.legal_form or ''} {org.canonical_name}"))
+
+    @property
+    def check_first(self) -> bool:
+        """In the UK a sole trader must agree before a first email."""
+        return self.organization.country_code == "GB" and not self.limited
+
+    @property
+    def best_channel(self) -> str:
+        email_first = self.organization.country_code != "IN" and not self.check_first
+        if self.emails and (email_first or not self.phones):
+            return "email"
+        return "call"
 
     @property
     def phones(self) -> list[str]:
@@ -78,10 +102,12 @@ class Target:
 
     def view(self, channel: str, today: date) -> str:
         """The one tab this company belongs to, so the tabs add up."""
+        if self.events and self.events[0].outcome == "not_interested":
+            return "done"  # A no on the phone is a no to email too.
         last = self.latest(channel)
         if last is None:
             return "new"
-        if last.outcome in ("not_interested", "wrong_number"):
+        if last.outcome in ("not_interested", "wrong_number", "bounced"):
             return "done"
         if last.follow_up_on is not None and last.follow_up_on <= today:
             return "due"
@@ -89,6 +115,8 @@ class Target:
             return "interested"
         if last.follow_up_on is not None:
             return "later"
+        if last.outcome == "replied":
+            return "due"  # They wrote back and wait for an answer.
         # An unanswered call without a date would otherwise be forgotten.
         return "done" if channel == "email" else "due"
 
@@ -120,6 +148,18 @@ def load_targets(
     ):
         if org_id in targets and city and not targets[org_id].city:
             targets[org_id].city = city
+
+    for org_id, key in session.execute(
+        one(
+            select(Evidence.organization_id, Source.key)
+            .join(Source, Source.id == Evidence.source_id)
+            .where(Source.key.startswith(BRIEF_PREFIX), Evidence.organization_id.is_not(None))
+            .distinct(),
+            Evidence.organization_id,
+        )
+    ):
+        if org_id in targets:
+            targets[org_id].briefs.add(uuid.UUID(key.removeprefix(BRIEF_PREFIX)))
 
     blocked = defaultdict(set)
     for kind, value in session.execute(
@@ -205,13 +245,107 @@ def is_off_limits(session: Session, organization: Organization) -> bool:
     ) is not None
 
 
+# --- One day's work ----------------------------------------------------------
+
+
+def days_list(
+    targets: list[Target], today: date, since: datetime
+) -> tuple[list[tuple[Target, str]], list[tuple[Target, str]], int]:
+    """Follow-ups that are due, the best new companies, and how many were begun.
+
+    ``since`` is when the operator's day started. Companies begun since then
+    use up the day's share, so the list runs out instead of refilling.
+    """
+    due = []
+    for t in targets:
+        late = [
+            (t.latest(c).follow_up_on or date.min, c) for c in ("call", "email")
+            if t.latest(c) and t.view(c, today) == "due"
+        ]
+        if late:
+            due.append((min(late), t))
+    due.sort(key=lambda d: (d[0], d[1].organization.canonical_name.lower()))
+
+    begun = sum(bool(t.events) and t.events[-1].created_at >= since for t in targets)
+    fresh = [t for t in targets if not t.events and (t.phones or t.emails)]
+    fresh.sort(key=lambda t: (
+        not t.contacts, t.best_channel == "email" and t.check_first,
+        not (t.phones and t.emails), not t.imported,
+        -(t.organization.icp_score or 0), t.organization.canonical_name.lower(),
+    ))
+    return (
+        [(t, channel) for (_, channel), t in due],
+        [(t, t.best_channel) for t in fresh[:max(0, NEW_PER_DAY - begun)]],
+        begun,
+    )
+
+
+# --- Results -------------------------------------------------------------------
+
+#: Somebody was reached and said something.
+ANSWERS = ("call_back", "interested", "not_interested", "replied")
+
+
+@dataclass
+class Tally:
+    contacted: int = 0
+    answered: int = 0
+    interested: int = 0
+    won: int = 0
+
+
+def results(targets: list[Target], won: set[uuid.UUID]) -> dict[str, dict[str, Tally]]:
+    """What came of it, by list, city, channel and template.
+
+    Each company counts once in a row. An answer to an email is credited to the
+    last template sent before it.
+    """
+    out: dict[str, dict[str, Tally]] = {
+        k: defaultdict(Tally) for k in ("total", "list", "city", "channel", "template")
+    }
+
+    def count(group: str, name: str, outcomes: set[str], is_won: bool) -> None:
+        row = out[group][name]
+        row.contacted += 1
+        row.answered += bool(outcomes & set(ANSWERS))
+        row.interested += "interested" in outcomes
+        row.won += is_won
+
+    for t in targets:
+        if not t.events:
+            continue
+        is_won = t.organization.id in won
+        every = {e.outcome for e in t.events}
+        count("total", "", every, is_won)
+        for name in [str(b) for b in t.briefs] or ["imported" if t.imported else "other"]:
+            count("list", name, every, is_won)
+        count("city", t.city or "", every, is_won)
+        for channel in ("call", "email"):
+            used = {e.outcome for e in t.events if e.channel == channel}
+            if used:
+                count("channel", channel, used, is_won)
+        sent: dict[str, set[str]] = {}
+        last = None
+        for event in reversed(t.events):
+            if event.channel != "email":
+                continue
+            if event.outcome == "sent":
+                last = event.template_name or ""
+                sent.setdefault(last, set())
+            elif last is not None:
+                sent[last].add(event.outcome)
+        for name, outcomes in sent.items():
+            count("template", name, outcomes, is_won and name == last)
+    return out
+
+
 # --- Templates -------------------------------------------------------------
 
-FIELDS = ("name", "company", "product", "city")
+FIELDS = ("name", "company", "product", "city", "finding")
 #: What reads naturally when a detail is not known.
 FALLBACK = {
     "name": "Sir/Madam", "company": "your company", "product": "your products",
-    "city": "your city",
+    "city": "your city", "finding": "",
 }
 _FIELD_RE = re.compile(r"\{(\w+)\}")
 
@@ -222,9 +356,19 @@ def unknown_fields(*texts: str) -> list[str]:
 
 
 def fill(text: str, values: dict[str, str | None]) -> str:
-    return _FIELD_RE.sub(
+    filled = _FIELD_RE.sub(
         lambda m: values.get(m[1]) or FALLBACK.get(m[1], m[0]), text
     )
+    # An empty field on its own line must not leave a hole.
+    return re.sub(r"\n{3,}", "\n\n", filled)
+
+
+def place_finding(body: str, finding: str | None) -> str:
+    """Put a website problem where the template wants it, else after the greeting."""
+    if not finding or "{finding}" in body:
+        return body.replace("{finding}", finding or "")
+    greeting, gap, rest = body.partition("\n\n")
+    return f"{greeting}\n\n{finding}\n\n{rest}" if gap else f"{body}\n\n{finding}"
 
 
 def missing_fields(template: EmailTemplate, values: dict[str, str | None]) -> list[str]:

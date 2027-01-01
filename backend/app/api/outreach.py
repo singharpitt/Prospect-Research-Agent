@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -13,24 +14,30 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.acquisition.http import FetchError
 from app.api.deps import require_token
 from app.config import get_settings
-from app.core import contact_import, email_writer
+from app.core import contact_import, email_writer, site_check
 from app.core.outreach import (
+    NEW_PER_DAY,
     VIEWS,
     Target,
+    days_list,
     fill,
     is_off_limits,
     load_targets,
     missing_fields,
+    place_finding,
+    results,
     unknown_fields,
     with_signature,
 )
 from app.db import get_db
 from app.logging_setup import get_logger
 from app.models.base import OrgStatus
+from app.models.brief import Brief
 from app.models.organization import Organization
-from app.models.outreach import ContactEvent, EmailTemplate
+from app.models.outreach import ContactEvent, Deal, EmailTemplate
 from app.models.person import SuppressionEntry
 
 log = get_logger(__name__)
@@ -69,6 +76,9 @@ class TargetOut(BaseModel):
     city: str | None
     product: str | None
     website: str | None
+    country: str | None
+    limited: bool
+    check_first: bool
     score: float | None
     found_in: str | None
     contacts: list[ContactOut]
@@ -78,10 +88,20 @@ class TargetOut(BaseModel):
     off_limits: bool = False
 
 
+class ListOut(BaseModel):
+    """A brief whose companies can be contacted, or the imported ones."""
+
+    id: str
+    name: str
+    count: int
+
+
 class TargetList(BaseModel):
     total: int
     counts: dict[str, int]
     cities: list[str]
+    lists: list[ListOut]
+    countries: list[str]
     items: list[TargetOut]
 
 
@@ -89,7 +109,8 @@ def _out(t: Target, *, off_limits: bool = False) -> TargetOut:
     org = t.organization
     return TargetOut(
         organization_id=org.id, company=org.canonical_name, city=t.city,
-        product=org.industry, website=org.primary_domain, score=org.icp_score,
+        product=org.industry, website=org.primary_domain, country=org.country_code,
+        limited=t.limited, check_first=t.check_first, score=org.icp_score,
         found_in=t.found_in, contacts=[ContactOut.model_validate(c) for c in t.contacts],
         phones=[] if off_limits else t.phones, emails=[] if off_limits else t.emails,
         events=[EventOut.model_validate(e) for e in t.events], off_limits=off_limits,
@@ -103,6 +124,20 @@ def _organization(db: Session, organization_id: uuid.UUID) -> Organization:
     return org
 
 
+def _lists(db: Session, targets: list[Target]) -> list[ListOut]:
+    found = Counter(str(b) for t in targets for b in t.briefs)
+    out = [
+        ListOut(id=str(b.id), name=b.name, count=found[str(b.id)])
+        for b in db.scalars(select(Brief).order_by(Brief.created_at.desc())) if found[str(b.id)]
+    ]
+    imported = sum(t.imported for t in targets)
+    return out + ([ListOut(id="imported", name="Imported lists", count=imported)] if imported else [])
+
+
+def _in_list(t: Target, list_id: str) -> bool:
+    return not list_id or (t.imported if list_id == "imported" else list_id in map(str, t.briefs))
+
+
 @router.get("/outreach", response_model=TargetList)
 def list_targets(
     channel: Channel,
@@ -110,6 +145,10 @@ def list_targets(
     view: str = "new",
     q: str = Query("", max_length=200),
     city: str = Query("", max_length=128),
+    list_id: str = Query("", alias="list", max_length=64),
+    country: str = Query("", max_length=2),
+    named: bool = False,
+    limited: bool = False,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -123,7 +162,11 @@ def list_targets(
     digits = "".join(ch for ch in q if ch.isdigit())
     matching = [
         t for t in reachable
-        if (not city or t.city == city) and (
+        if (not city or t.city == city)
+        and _in_list(t, list_id)
+        and (not country or t.organization.country_code == country)
+        and (not named or t.contacts) and (not limited or t.limited)
+        and (
             not needle
             or needle in f"{t.organization.canonical_name} {t.organization.industry or ''}".lower()
             or any(needle in c.name.lower() for c in t.contacts)
@@ -150,6 +193,8 @@ def list_targets(
     chosen.sort(key=order)
     return TargetList(
         total=len(chosen), counts=counts, cities=[c for c, _ in cities.most_common()],
+        lists=_lists(db, reachable),
+        countries=sorted({t.organization.country_code for t in reachable if t.organization.country_code}),
         items=[_out(t) for t in chosen[offset:offset + limit]],
     )
 
@@ -178,6 +223,7 @@ class EmailIn(BaseModel):
     person_name: str | None = Field(None, max_length=255)
     subject: str = Field(min_length=1, max_length=512)
     body: str = Field(min_length=1, max_length=20000)
+    template_name: str | None = Field(None, max_length=128)
     note: str | None = Field(None, max_length=4000)
     follow_up_on: date | None = None
 
@@ -220,7 +266,34 @@ def log_email(body: EmailIn, db: Session = Depends(get_db)) -> EventOut:
     return _save(db, ContactEvent(
         organization_id=org.id, channel="email", outcome="sent", address=address,
         person_name=body.person_name or None, subject=body.subject, body=body.body,
+        template_name=body.template_name or None,
         note=(body.note or "").strip() or None, follow_up_on=body.follow_up_on,
+    ))
+
+
+class ReplyIn(BaseModel):
+    organization_id: uuid.UUID
+    outcome: Literal["replied", "interested", "not_interested", "bounced"]
+    note: str | None = Field(None, max_length=4000)
+    follow_up_on: date | None = None
+
+
+@router.post("/outreach/replies", response_model=EventOut, status_code=201)
+def log_reply(body: ReplyIn, db: Session = Depends(get_db)) -> EventOut:
+    """What came back after the last email to this company."""
+    org = _organization(db, body.organization_id)
+    sent = db.scalar(
+        select(ContactEvent)
+        .where(ContactEvent.organization_id == org.id, ContactEvent.channel == "email",
+               ContactEvent.outcome == "sent", ContactEvent.undone_at.is_(None))
+        .order_by(ContactEvent.created_at.desc()).limit(1)
+    )
+    if sent is None:
+        raise HTTPException(409, "No email to this company is saved yet.")
+    return _save(db, ContactEvent(
+        organization_id=org.id, channel="email", outcome=body.outcome, address=sent.address,
+        person_name=sent.person_name, note=(body.note or "").strip() or None,
+        follow_up_on=body.follow_up_on,
     ))
 
 
@@ -234,6 +307,206 @@ def undo_event(event_id: uuid.UUID, db: Session = Depends(get_db)) -> EventOut:
     return EventOut.model_validate(event)
 
 
+# --- today, results and deals ---------------------------------------------------
+
+
+class TodayItem(BaseModel):
+    channel: Channel
+    target: TargetOut
+
+
+class TodayOut(BaseModel):
+    due: list[TodayItem]
+    fresh: list[TodayItem]
+    #: Companies contacted for the first time today.
+    begun: int
+    per_day: int
+    lists: list[ListOut]
+
+
+@router.get("/outreach/today", response_model=TodayOut)
+def todays_list(
+    today: date,
+    since: datetime,
+    list_id: str = Query("", alias="list", max_length=64),
+    db: Session = Depends(get_db),
+) -> TodayOut:
+    """Follow-ups first, then the best new companies, up to a day's share."""
+    if since.tzinfo is None:
+        raise HTTPException(422, "since needs a time zone")
+    targets = load_targets(db)
+    due, fresh, begun = days_list([t for t in targets if _in_list(t, list_id)], today, since)
+    return TodayOut(
+        due=[TodayItem(channel=c, target=_out(t)) for t, c in due],
+        fresh=[TodayItem(channel=c, target=_out(t)) for t, c in fresh],
+        begun=begun, per_day=NEW_PER_DAY,
+        lists=_lists(db, [t for t in targets if t.phones or t.emails]),
+    )
+
+
+class ResultRow(BaseModel):
+    name: str
+    contacted: int
+    answered: int
+    interested: int
+    won: int
+
+
+@router.get("/outreach/results")
+def outreach_results(db: Session = Depends(get_db)) -> dict[str, list[ResultRow]]:
+    won = set(db.scalars(select(Deal.organization_id).where(Deal.stage == "won")))
+    names = {str(b.id): b.name for b in db.scalars(select(Brief))}
+    names |= {"imported": "Imported lists", "other": "Found by other sources"}
+    return {
+        group: sorted(
+            (ResultRow(name=names.get(key, key) if group == "list" else key, **vars(row))
+             for key, row in rows.items()),
+            key=lambda r: (-r.contacted, r.name),
+        )
+        for group, rows in results(load_targets(db), won).items()
+    }
+
+
+Stage = Literal["interested", "meeting", "quote", "won", "lost"]
+
+
+class DealIn(BaseModel):
+    stage: Stage
+    amount: Decimal | None = Field(None, ge=0, max_digits=12, decimal_places=2)
+    currency: str = Field("INR", pattern="^[A-Z]{3}$")
+    note: str | None = Field(None, max_length=4000)
+
+
+class DealOut(BaseModel):
+    organization_id: uuid.UUID
+    company: str
+    country: str | None
+    person: str | None
+    stage: Stage
+    amount: float | None
+    currency: str
+    note: str | None
+    since: datetime
+    #: False while it is only an "Interested" answer nobody has worked on.
+    saved: bool
+
+
+def _currency(org: Organization) -> str:
+    return {"GB": "GBP", "US": "USD", "DE": "EUR", "AT": "EUR"}.get(org.country_code or "", "INR")
+
+
+def _deal_out(deal: Deal, org: Organization, person: str | None) -> DealOut:
+    return DealOut(
+        organization_id=org.id, company=org.canonical_name, country=org.country_code,
+        person=person, stage=deal.stage, amount=deal.amount, currency=deal.currency,
+        note=deal.note, since=deal.updated_at, saved=True,
+    )
+
+
+@router.get("/deals", response_model=list[DealOut])
+def list_deals(db: Session = Depends(get_db)) -> list[DealOut]:
+    """Saved deals, and companies whose last answer was "Interested"."""
+    targets = {t.organization.id: t for t in load_targets(db)}
+    out = []
+    saved = set()
+    for deal, org in db.execute(
+        select(Deal, Organization).join(Organization, Organization.id == Deal.organization_id)
+    ).all():
+        t = targets.get(org.id)
+        out.append(_deal_out(deal, org, t.contacts[0].name if t and t.contacts else None))
+        saved.add(org.id)
+    for org_id, t in targets.items():
+        yes = next((e for e in t.events if e.outcome in ("interested", "not_interested")), None)
+        if org_id not in saved and yes is not None and yes.outcome == "interested":
+            org = t.organization
+            out.append(DealOut(
+                organization_id=org_id, company=org.canonical_name, country=org.country_code,
+                person=yes.person_name or (t.contacts[0].name if t.contacts else None),
+                stage="interested", amount=None, currency=_currency(org), note=yes.note,
+                since=yes.created_at, saved=False,
+            ))
+    return sorted(out, key=lambda d: d.since, reverse=True)
+
+
+@router.put("/organizations/{organization_id}/deal", response_model=DealOut)
+def save_deal(
+    organization_id: uuid.UUID, body: DealIn, db: Session = Depends(get_db)
+) -> DealOut:
+    org = _organization(db, organization_id)
+    deal = db.scalar(select(Deal).where(Deal.organization_id == org.id))
+    if deal is None:
+        deal = Deal(organization_id=org.id)
+        db.add(deal)
+    deal.stage, deal.amount, deal.currency = body.stage, body.amount, body.currency
+    deal.note = (body.note or "").strip() or None
+    db.commit()
+    db.refresh(deal)
+    return _deal_out(deal, org, None)
+
+
+@router.delete("/organizations/{organization_id}/deal")
+def delete_deal(organization_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[str, bool]:
+    deal = db.scalar(select(Deal).where(Deal.organization_id == organization_id))
+    if deal is None:
+        raise HTTPException(404, "no deal is saved for this company")
+    db.delete(deal)
+    db.commit()
+    return {"deleted": True}
+
+
+# --- website check ---------------------------------------------------------------
+
+
+class SiteFinding(BaseModel):
+    kind: str
+    sentence: str
+    url: str
+    model_config = {"from_attributes": True}
+
+
+class SiteCheckOut(BaseModel):
+    #: When the page was read; null if no home page is saved.
+    read_at: datetime | None
+    live: bool
+    findings: list[SiteFinding]
+
+
+def _with_site(db: Session, organization_id: uuid.UUID) -> Organization:
+    org = _organization(db, organization_id)
+    if not org.primary_domain:
+        raise HTTPException(409, "No website is known for this company.")
+    return org
+
+
+@router.get("/organizations/{organization_id}/site-check", response_model=SiteCheckOut)
+def saved_site_check(organization_id: uuid.UUID, db: Session = Depends(get_db)) -> SiteCheckOut:
+    """Problems the saved home page proves. No request is made."""
+    org = _with_site(db, organization_id)
+    found, page = site_check.from_saved(db, org, date.today().year)
+    return SiteCheckOut(
+        read_at=(page.last_seen_at or page.fetched_at) if page else None, live=False,
+        findings=[SiteFinding.model_validate(f) for f in found],
+    )
+
+
+@router.post("/organizations/{organization_id}/site-check", response_model=SiteCheckOut)
+def live_site_check(organization_id: uuid.UUID, db: Session = Depends(get_db)) -> SiteCheckOut:
+    """Reads the home page and a few linked pages now."""
+    org = _with_site(db, organization_id)
+    if is_off_limits(db, org):
+        raise HTTPException(409, "This contact is on your do-not-contact list.")
+    try:
+        found = site_check.live(db, org, date.today().year)
+    except FetchError as exc:
+        db.commit()
+        raise HTTPException(502, f"The website could not be read: {exc}") from exc
+    db.commit()
+    return SiteCheckOut(
+        read_at=datetime.now(timezone.utc), live=True,
+        findings=[SiteFinding.model_validate(f) for f in found],
+    )
+
+
 # --- templates and drafts -----------------------------------------------------
 
 
@@ -242,6 +515,7 @@ class TemplateIn(BaseModel):
     subject: str = Field(min_length=1, max_length=512)
     body: str = Field(min_length=1, max_length=10000)
     signature: str = Field("", max_length=2000)
+    country_code: str | None = Field(None, pattern="^[A-Z]{2}$")
 
     @field_validator("name", "subject", "body")
     @classmethod
@@ -260,7 +534,8 @@ def _check_fields(body: TemplateIn) -> None:
     unknown = unknown_fields(body.subject, body.body)
     if unknown:
         raise HTTPException(
-            422, f"Unknown field {{{unknown[0]}}}. Use {{name}}, {{company}}, {{product}} or {{city}}."
+            422, f"Unknown field {{{unknown[0]}}}. Use {{name}}, {{company}}, {{product}}, "
+            "{{city}} or {{finding}}."
         )
 
 
@@ -318,6 +593,8 @@ class DraftIn(BaseModel):
     template_id: uuid.UUID
     person_name: str | None = Field(None, max_length=255)
     use_ai: bool = False
+    #: A website problem the operator chose to mention.
+    finding: str | None = Field(None, max_length=400)
 
 
 class DraftOut(BaseModel):
@@ -340,11 +617,15 @@ def draft(body: DraftIn, db: Session = Depends(get_db)) -> DraftOut:
         "company": target.organization.canonical_name,
         "product": target.organization.industry, "city": target.city,
     }
-    values = {**facts, "name": body.person_name}
-    text = {"subject": template.subject, "body": template.body}
+    values = {**facts, "name": body.person_name, "finding": body.finding}
+    # Placed before the AI writes, so a problem is never reworded into a guess.
+    text = {
+        "subject": template.subject.replace("{finding}", body.finding or ""),
+        "body": place_finding(template.body, body.finding),
+    }
     signature = template.signature
     # The request to the AI service can take seconds; hold no transaction open.
-    missing = missing_fields(template, values)
+    missing = [f for f in missing_fields(template, values) if f != "finding"]
     db.commit()
     if body.use_ai:
         try:

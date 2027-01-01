@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
-import { ContactPanel } from "../components/outreach";
+import { ContactPanel, SiteProblems } from "../components/outreach";
 import { Bar, Chip, Failed, Loading, Pager } from "../components/ui";
 import {
   api, type EvidenceOut, type OrganizationDetail, type Paginated, type ProspectListResponse,
@@ -10,6 +10,7 @@ import {
 import { ago, safeHref, safeMailto, safeTel } from "../lib/format";
 import { acquisitionWord, attributeWord, country, orgStatusWord, plural, sentence } from "../lib/words";
 import { due } from "./Companies";
+import { CompanyDeal } from "./Pipeline";
 
 const WEIGHTS: Record<string, string> = {
   country: "Country", hiring_signal: "Hiring signal", function_fit: "Role match",
@@ -126,6 +127,7 @@ export default function Company() {
                 </table>
               </div>
             )}
+            {c.primary_domain ? <div style={{ marginTop: 20 }}><SiteProblems organizationId={c.id} /></div> : null}
             <h2 style={{ margin: "28px 0 8px" }}>Signals</h2>
             {c.signals.length === 0 ? <p>No sign of hiring or change was seen.</p> : c.signals.map((s) => (
               <p key={s.id}>
@@ -138,6 +140,7 @@ export default function Company() {
 
         <div className="stack">
           <section className="panel"><ContactPanel organizationId={c.id} /></section>
+          <section className="panel"><CompanyDeal organizationId={c.id} country={c.country_code} /></section>
           <section className="panel">
             <h2 style={{ marginBottom: 14 }}>{c.icp_score === null ? "Not scored yet" : `Why ${Math.round(c.icp_score)}`}</h2>
             {weights.map(([key, w]) => (

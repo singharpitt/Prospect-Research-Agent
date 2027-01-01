@@ -73,6 +73,7 @@ export const briefStatusWord = map({
 export const outcomeWord = map({
   no_answer: "No answer", call_back: "Call back", interested: "Interested",
   not_interested: "Not interested", wrong_number: "Wrong number", sent: "Email sent",
+  replied: "Replied", bounced: "Address does not work",
 });
 
 export const attributeWord = map({

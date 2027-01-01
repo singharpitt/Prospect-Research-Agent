@@ -66,7 +66,7 @@ export default function Import() {
         {save.data ? (
           <div className="tell" role="status">
             Imported. {plural(save.data.new, "new company", "new companies")}, {save.data.matched} already here.{" "}
-            <Link to="/outreach">Start calling</Link>
+            <Link to="/outreach/calls?list=imported">Start calling</Link>
           </div>
         ) : null}
         {preview && !save.data ? (

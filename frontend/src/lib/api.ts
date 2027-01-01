@@ -58,6 +58,7 @@ export const api = {
   get: <T,>(path: string) => request<T>(path),
   post: <T,>(path: string, body?: unknown) => request<T>(path, withBody("POST", body)),
   patch: <T,>(path: string, body?: unknown) => request<T>(path, withBody("PATCH", body)),
+  put: <T,>(path: string, body?: unknown) => request<T>(path, withBody("PUT", body)),
   del: <T,>(path: string) => request<T>(path, withBody("DELETE")),
 };
 
@@ -599,10 +600,12 @@ export type OutreachView = "due" | "new" | "later" | "interested" | "done";
 export type CallOutcome =
   | "no_answer" | "call_back" | "interested" | "not_interested" | "wrong_number";
 
+export type ReplyOutcome = "replied" | "interested" | "not_interested" | "bounced";
+
 export interface ContactEvent {
   id: string;
   channel: Channel;
-  outcome: CallOutcome | "sent";
+  outcome: CallOutcome | ReplyOutcome | "sent";
   person_name: string | null;
   address: string | null;
   note: string | null;
@@ -618,6 +621,10 @@ export interface OutreachTarget {
   city: string | null;
   product: string | null;
   website: string | null;
+  country: string | null;
+  limited: boolean;
+  /** UK, and no page shows a limited company. */
+  check_first: boolean;
   score: number | null;
   found_in: string | null;
   contacts: { name: string; role: string | null; phone: string | null; email: string | null }[];
@@ -631,7 +638,53 @@ export interface OutreachList {
   total: number;
   counts: Record<OutreachView, number>;
   cities: string[];
+  lists: ContactList[];
+  countries: string[];
   items: OutreachTarget[];
+}
+
+export interface ContactList { id: string; name: string; count: number }
+
+export interface TodayItem { channel: Channel; target: OutreachTarget }
+
+export interface TodayList {
+  due: TodayItem[];
+  fresh: TodayItem[];
+  begun: number;
+  per_day: number;
+  lists: ContactList[];
+}
+
+export interface ResultRow {
+  name: string;
+  contacted: number;
+  answered: number;
+  interested: number;
+  won: number;
+}
+export type OutreachResults = Record<"total" | "list" | "city" | "channel" | "template", ResultRow[]>;
+
+export type DealStage = "interested" | "meeting" | "quote" | "won" | "lost";
+
+export interface Deal {
+  organization_id: string;
+  company: string;
+  country: string | null;
+  person: string | null;
+  stage: DealStage;
+  amount: number | null;
+  currency: string;
+  note: string | null;
+  since: string;
+  saved: boolean;
+}
+
+export interface SiteFinding { kind: string; sentence: string; url: string }
+
+export interface SiteCheck {
+  read_at: string | null;
+  live: boolean;
+  findings: SiteFinding[];
 }
 
 export interface EmailTemplate {
@@ -640,6 +693,7 @@ export interface EmailTemplate {
   subject: string;
   body: string;
   signature: string;
+  country_code: string | null;
 }
 
 export interface EmailDraft {

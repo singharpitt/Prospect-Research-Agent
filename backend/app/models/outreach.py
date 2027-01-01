@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, Text
+from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -21,6 +22,9 @@ from app.models.base import (
 )
 
 CALL_OUTCOMES = ("no_answer", "call_back", "interested", "not_interested", "wrong_number")
+#: What came back after an email. "bounced" means the address does not work.
+REPLY_OUTCOMES = ("replied", "interested", "not_interested", "bounced")
+DEAL_STAGES = ("interested", "meeting", "quote", "won", "lost")
 
 
 class ContactEvent(Base, TimestampMixin):
@@ -37,7 +41,7 @@ class ContactEvent(Base, TimestampMixin):
     person_name: Mapped[str | None] = mapped_column(Str255, nullable=True)
     #: call | email
     channel: Mapped[str] = mapped_column(Str32, nullable=False)
-    #: One of CALL_OUTCOMES, or "sent" for an email.
+    #: One of CALL_OUTCOMES; for an email "sent", or one of REPLY_OUTCOMES.
     outcome: Mapped[str] = mapped_column(Str32, nullable=False)
     #: The number called or the address written to.
     address: Mapped[str | None] = mapped_column(Str255, nullable=True)
@@ -46,6 +50,8 @@ class ContactEvent(Base, TimestampMixin):
     #: The exact text that was sent.
     subject: Mapped[str | None] = mapped_column(Str512, nullable=True)
     body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The name at the time, so results survive a deleted template.
+    template_name: Mapped[str | None] = mapped_column(Str128, nullable=True)
     undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
@@ -62,6 +68,25 @@ class EmailTemplate(Base, TimestampMixin):
     body: Mapped[str] = mapped_column(Text, nullable=False)
     #: Held apart from the body so it is never sent to the AI service.
     signature: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    #: Offered first for companies in this country. Null suits any country.
+    country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+
+
+class Deal(Base, TimestampMixin):
+    """How far the work with one company has got. One row per company."""
+
+    __tablename__ = "deals"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False, unique=True,
+    )
+    #: One of DEAL_STAGES.
+    stage: Mapped[str] = mapped_column(Str32, nullable=False)
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WebSearch(Base, TimestampMixin):

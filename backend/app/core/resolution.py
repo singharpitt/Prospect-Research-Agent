@@ -621,6 +621,7 @@ def merge_organizations(
 
     from app.models.evidence import Evidence, Signal, Technology
     from app.models.organization import Location
+    from app.models.outreach import ContactEvent, Deal
     from app.models.person import Email, Person
 
     # Move owned rows. Uniqueness collisions are resolved in favour of the
@@ -652,7 +653,11 @@ def merge_organizations(
         session, Technology, loser_id, survivor_id,
         key=lambda t: t.technology_normalized, survivor_key=lambda t: t.technology_normalized,
     )
-    for model in (Location, Signal):
+    _reassign_unique(
+        session, Deal, loser_id, survivor_id,
+        key=lambda d: "deal", survivor_key=lambda d: "deal",
+    )
+    for model in (Location, Signal, ContactEvent):
         session.execute(
             model.__table__.update()
             .where(model.__table__.c.organization_id == loser_id)
