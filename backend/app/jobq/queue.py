@@ -292,6 +292,26 @@ def reap_expired_leases(session: Session, *, limit: int = 100) -> int:
     if not ids:
         return 0
 
+    # A job that kills its worker never reaches ``fail()``, where attempts are
+    # checked. Without the same limit here it would kill a worker forever (D-101).
+    spent = session.execute(
+        update(Job)
+        .where(Job.id.in_(ids), Job.attempts >= Job.max_attempts)
+        .values(
+            status=JobStatus.DEAD.value,
+            locked_by=None,
+            locked_at=None,
+            lease_expires_at=None,
+            finished_at=now,
+            last_error="lease expired on the last attempt; this job may be killing its worker",
+        )
+        .returning(Job.id)
+        .execution_options(synchronize_session="fetch")
+    ).scalars().all()
+    for job_id in spent:
+        log.warning("job.dead", job_id=str(job_id), error="lease expired on the last attempt")
+    ids = [job_id for job_id in ids if job_id not in set(spent)]
+
     # Reclaimed jobs go to the back of their priority class rather than
     # retrying instantly -- a job that killed one worker may kill the next.
     # One statement per job, each in its own savepoint.

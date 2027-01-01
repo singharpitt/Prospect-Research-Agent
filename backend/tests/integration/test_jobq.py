@@ -229,6 +229,28 @@ class TestLeaseReaping:
         assert reclaimed.locked_by is None
         assert "lease expired" in reclaimed.last_error
 
+    def test_a_job_that_keeps_killing_its_worker_is_given_up(self, db, worker_id):
+        from datetime import datetime, timezone
+
+        q.enqueue(db, "test.job", {}, max_attempts=2)
+        db.commit()
+        for returned in (1, 0):
+            job = q.claim(db, worker_id)[0]
+            db.execute(
+                Job.__table__.update().where(Job.__table__.c.id == job.id)
+                .values(lease_expires_at=datetime.now(timezone.utc) - timedelta(minutes=1))
+            )
+            db.commit()
+            assert q.reap_expired_leases(db) == returned
+            db.execute(
+                Job.__table__.update().where(Job.__table__.c.status == "pending")
+                .values(run_after=datetime.now(timezone.utc) - timedelta(minutes=1))
+            )
+            db.commit()
+        db.expire_all()
+        assert db.get(Job, job.id).status == JobStatus.DEAD
+        assert q.claim(db, worker_id) == []
+
     def test_live_lease_is_not_reaped(self, db, worker_id):
         q.enqueue(db, "test.job", {})
         db.commit()

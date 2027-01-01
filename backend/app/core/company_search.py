@@ -47,10 +47,14 @@ def used_this_month(session: Session, now: datetime | None = None) -> int:
     ) or 0)
 
 
-def _ask(
+def ask(
     session: Session, backend, settings: Settings, query: str, country: str
 ) -> tuple[list[SearchResult], bool]:
-    """One search, from the last 30 days' answers when it was asked before."""
+    """One search, from the last 30 days' answers when it was asked before.
+
+    Every search in the app goes through here, because this is what counts it
+    against the month (D-102). True means an old answer was used.
+    """
     key = f"{country}|{' '.join(query.lower().split())}"[:512]
     kept = session.scalar(
         select(WebSearch).where(
@@ -66,9 +70,10 @@ def _ask(
             "They start again on the 1st."
         )
     limit = settings.search_max_results
-    ask = getattr(backend, "ask", None)
+    with_country = getattr(backend, "ask", None)
     results = (
-        ask(query, limit=limit, country=country) if ask else backend.search(query, limit=limit)
+        with_country(query, limit=limit, country=country) if with_country
+        else backend.search(query, limit=limit)
     )
     session.add(WebSearch(
         provider=backend.name, query_key=key,
@@ -107,7 +112,7 @@ def find(
     wanted = _words(industry)
     for number, query in enumerate(queries):
         try:
-            results, from_store = _ask(session, backend, settings, query, country)
+            results, from_store = ask(session, backend, settings, query, country)
         except SearchError as exc:
             # What earlier searches found is still worth showing.
             if not found:

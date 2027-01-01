@@ -20,9 +20,10 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.core import company_search
 from app.core import evidence as ev
 from app.core.linkedin_finder import best_linkedin_url, build_person_query
-from app.core.search import NullSearchBackend, get_search_backend
+from app.core.search import NullSearchBackend, SearchError, get_search_backend
 from app.logging_setup import get_logger
 from app.models.ops import Job
 from app.models.organization import Organization
@@ -57,7 +58,10 @@ def find_linkedin(session: Session, job: Job) -> dict[str, Any]:
 
     org = session.get(Organization, person.organization_id)
     query = build_person_query(person.full_name, org.canonical_name if org else None)
-    results = backend.search(query, limit=settings.search_max_results)
+    try:
+        results, _ = company_search.ask(session, backend, settings, query, "")
+    except SearchError as exc:
+        return {"skipped": str(exc)}
 
     url, score = best_linkedin_url(person.full_name, results)
     if not url:

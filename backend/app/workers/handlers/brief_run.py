@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.core import company_search
 from app.core.brief_queries import build_queries
 from app.core.brief_run import (
     enqueue_tracking,
@@ -37,7 +38,7 @@ from app.core.brief_run import (
 from app.core.budget import BudgetExceeded, BudgetLedger
 from app.core.domain_inference import is_plausible_company_domain
 from app.core.normalize import normalize_hostname, registrable_domain
-from app.core.search import get_search_backend
+from app.core.search import SearchError, get_search_backend
 from app.jobq import enqueue
 from app.logging_setup import get_logger
 from app.models.base import SourceKind
@@ -152,6 +153,7 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
     queries_run = 0
     results_seen = 0
     budget_stopped = False
+    search_stopped: str | None = None
     domains: list[str] = list(pasted)
     seen_domains: set[str] = set(pasted)
 
@@ -166,8 +168,13 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
         except BudgetExceeded:
             budget_stopped = True
             break
+        try:
+            hits, _ = company_search.ask(
+                session, backend, settings, query, (brief.geography or {}).get("country") or "")
+        except SearchError as exc:
+            search_stopped = str(exc)
+            break
         queries_run += 1
-        hits = backend.search(query, limit=settings.search_max_results)
         results_seen += len(hits)
         for domain in _candidate_domains(hits, company_limit):
             if domain not in seen_domains:
@@ -201,9 +208,12 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
         "results_seen": results_seen,
         "domains_found": len(domains),
         "budget_stopped": budget_stopped,
+        "search_stopped": search_stopped,
     }
     if domains:
         enqueue_tracking(session, run.id)
+    elif search_stopped:
+        finish(run, BriefRunStatus.FAILED, search_stopped)
     else:
         # Nothing was handed over, so there is nothing to follow.
         finish(run, BriefRunStatus.SUCCEEDED)

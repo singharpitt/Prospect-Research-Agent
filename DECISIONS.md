@@ -2223,3 +2223,28 @@ list to plain HTTP. Four further candidates (DMA, PRCA, techUK, DDV) are
 Cloudflare-gated, 403, JS-only, or disallow ClaudeBot by name. **A candidate is
 verified only by the same fetch the crawler actually makes** — anything else
 measures the tool, not the source.
+
+## D-101 — The reaper keeps the attempt limit too
+
+**Decision.** A job whose lease expires on its last allowed attempt becomes
+`dead`. Any other expired job goes back to the queue as before.
+
+**Why.** Attempts were checked only in `fail()`, which runs in a living worker.
+A job that kills its worker never gets there: its lease expired, the reaper put
+it back, and it could kill the next worker without end. Found while writing the
+project up, not in production.
+
+**Trade-off.** A job interrupted by restarts on every attempt is given up too.
+It stays in the table and can be retried by hand.
+
+## D-102 — One function spends searches
+
+**Decision.** Every web search goes through `company_search.ask`, which reuses
+answers for 30 days, refuses past the monthly limit, and records what was spent.
+
+**Why.** A brief without websites, and the optional LinkedIn link finder, called
+the search service directly. Their searches were missing from the monthly count,
+so the 80% stop for automatic work could come too late.
+
+**Trade-off.** A repeated question within 30 days gets the older answer. A brief
+that finds the month used up now fails and says so, instead of finding nothing.

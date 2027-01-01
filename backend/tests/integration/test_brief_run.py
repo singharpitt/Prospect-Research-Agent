@@ -119,3 +119,24 @@ def test_budget_cap_zero_blocks_a_paid_backend(db, monkeypatch):
     assert out["budget_stopped"] is True
     assert float(run.budget_spent) == 0.0
     assert len(paid.calls) == 0
+
+
+def test_searches_of_a_brief_count_and_stop_at_the_monthly_limit(db, monkeypatch):
+    from app.config import get_settings
+    from app.core import company_search
+    from app.models.outreach import WebSearch
+
+    backend = _FakeBackend([SearchResult(title="Invented", url="https://invented.example.com/", snippet="")])
+    monkeypatch.setattr(handler, "get_search_backend", lambda _s: backend)
+    brief, run = _make_brief(db)
+    out = handler.run_brief(db, _job(run.id, brief.id))
+    assert out["queries_run"] and company_search.used_this_month(db) == len(backend.calls)
+
+    db.query(WebSearch).delete()
+    db.add(WebSearch(provider="x", query_key="k", results=[],
+                     credits=get_settings().search_monthly_limit))
+    backend.calls.clear()
+    brief, run = _make_brief(db)
+    handler.run_brief(db, _job(run.id, brief.id))
+    assert backend.calls == []
+    assert run.status == BriefRunStatus.FAILED and "free searches are used" in run.last_error

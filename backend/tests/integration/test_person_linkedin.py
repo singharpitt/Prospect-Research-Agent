@@ -44,7 +44,7 @@ def _job(person_id):
 
 
 def _settings(enabled=True):
-    return SimpleNamespace(linkedin_search_enabled=enabled, search_max_results=10)
+    return SimpleNamespace(linkedin_search_enabled=enabled, search_max_results=10, search_monthly_limit=1000)
 
 
 def test_disabled_is_a_noop(db, monkeypatch):
