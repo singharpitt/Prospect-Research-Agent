@@ -30,6 +30,11 @@ BRIEF_PREFIX = "brief:"
 #: New companies offered in one day, so a day's list can be finished.
 NEW_PER_DAY = 20
 _LIMITED = re.compile(r"\b(?:ltd|limited|llp|plc|pvt)\b", re.IGNORECASE)
+CHANNELS = ("call", "email", "whatsapp")
+#: Owners read off a company's own page, as opposed to names on a list.
+OWNER_COLLECTORS = ("operator.owner", "site.owner")
+#: Mobile numbers, which may be on WhatsApp. A landline is not offered.
+_MOBILE = re.compile(r"\+(?:91[6-9]\d{9}|447\d{9}|491[567]\d{8,9})")
 VIEWS = ("due", "new", "later", "interested", "done")
 
 
@@ -89,6 +94,21 @@ class Target:
         ))
 
     @property
+    def mobiles(self) -> list[str]:
+        digits = [re.sub(r"[^\d+]", "", p) for p in self.phones]
+        return [d for d in dict.fromkeys(digits) if _MOBILE.fullmatch(d)]
+
+    def unanswered(self, channel: str) -> int:
+        """Messages sent in a row with nothing back."""
+        count = 0
+        for event in self.events:
+            if event.channel == channel:
+                if event.outcome != "sent":
+                    break
+                count += 1
+        return count
+
+    @property
     def emails(self) -> list[str]:
         """Named people's own addresses first, then the company mailbox."""
         every = [*(c.email for c in self.contacts), self.organization.contact_email]
@@ -118,7 +138,7 @@ class Target:
         if last.outcome == "replied":
             return "due"  # They wrote back and wait for an answer.
         # An unanswered call without a date would otherwise be forgotten.
-        return "done" if channel == "email" else "due"
+        return "due" if channel == "call" else "done"
 
 
 def load_targets(
@@ -200,7 +220,7 @@ def load_targets(
         if target is None:
             continue
         # An owner read off a shop's own page is a fact about it, not a list entry.
-        target.imported = target.imported or evidence.collector != "operator.owner"
+        target.imported = target.imported or evidence.collector not in OWNER_COLLECTORS
         target.found_in = target.found_in or detail.get("found_in")
         if not name or normalize_person_name(name) in blocked["person"]:
             continue
@@ -259,7 +279,7 @@ def days_list(
     due = []
     for t in targets:
         late = [
-            (t.latest(c).follow_up_on or date.min, c) for c in ("call", "email")
+            (t.latest(c).follow_up_on or date.min, c) for c in CHANNELS
             if t.latest(c) and t.view(c, today) == "due"
         ]
         if late:
@@ -320,14 +340,14 @@ def results(targets: list[Target], won: set[uuid.UUID]) -> dict[str, dict[str, T
         for name in [str(b) for b in t.briefs] or ["imported" if t.imported else "other"]:
             count("list", name, every, is_won)
         count("city", t.city or "", every, is_won)
-        for channel in ("call", "email"):
+        for channel in CHANNELS:
             used = {e.outcome for e in t.events if e.channel == channel}
             if used:
                 count("channel", channel, used, is_won)
         sent: dict[str, set[str]] = {}
         last = None
         for event in reversed(t.events):
-            if event.channel != "email":
+            if event.channel == "call":
                 continue
             if event.outcome == "sent":
                 last = event.template_name or ""

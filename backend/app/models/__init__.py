@@ -47,6 +47,7 @@ from app.models.brief import (  # noqa: F401
     FieldStrictness,
     WantedField,
 )
+from app.models.auto_search import AutoSearch  # noqa: F401
 from app.models.icp import IcpProfileRow  # noqa: F401
 from app.models.prospect import Prospect  # noqa: F401
 from app.models.review import PersonReview, ReviewDecision  # noqa: F401
@@ -70,7 +71,7 @@ __all__ = [
     "Prospect", "ProspectStatus", "ContactAcquisition",
     "Brief", "BriefRun", "BriefStatus", "BriefRunStatus",
     "WantedField", "FieldStrictness",
-    "IcpProfileRow",
+    "AutoSearch", "IcpProfileRow",
     "PersonReview", "ReviewDecision",
     "ContactEvent", "Deal", "EmailTemplate", "WebSearch",
 ]

@@ -12,10 +12,10 @@ import { plural } from "../lib/words";
 const STAGES: [DealStage, string][] = [
   ["interested", "Interested"], ["meeting", "Meeting"], ["quote", "Quote sent"], ["won", "Won"], ["lost", "Lost"],
 ];
-const MONEY = ["INR", "GBP", "EUR", "USD"];
-const BY_COUNTRY: Record<string, string> = { GB: "GBP", US: "USD", DE: "EUR", AT: "EUR" };
+export const MONEY = ["INR", "GBP", "EUR", "USD"];
+export const BY_COUNTRY: Record<string, string> = { GB: "GBP", US: "USD", DE: "EUR", AT: "EUR" };
 
-const money = (amount: number, currency: string) =>
+export const money = (amount: number, currency: string) =>
   new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-GB", {
     style: "currency", currency, maximumFractionDigits: amount % 1 ? 2 : 0,
   }).format(amount);
@@ -27,7 +27,7 @@ function sums(deals: Deal[]): string {
   return [...by].map(([c, n]) => money(n, c)).join(" and ");
 }
 
-function useDeals() {
+export function useDeals() {
   return useQuery({ queryKey: ["deals"], queryFn: () => api.get<Deal[]>("/api/deals") });
 }
 
@@ -145,6 +145,7 @@ function DealForm({ organizationId, deal, country }: {
       {save.isSuccess ? <div className="tell" role="status">Saved.</div> : null}
       <div className="acts">
         <button className="btn" disabled={!stage || save.isPending}>{save.isPending ? "Saving…" : "Save deal"}</button>
+        <Link className="btn line" to={`/quote/${organizationId}`}>{deal?.quote ? "Open quote" : "Make a quote"}</Link>
         {deal?.saved ? (
           <button type="button" className="text-btn" disabled={remove.isPending}
             onClick={() => { if (window.confirm("Remove this deal? Calls and emails stay.")) remove.mutate(); }}>
@@ -158,9 +159,9 @@ function DealForm({ organizationId, deal, country }: {
 
 const TABLES: [keyof OutreachResults, string, string][] = [
   ["list", "By list", "List"], ["template", "By template", "Template"],
-  ["channel", "Calls and emails", "How"], ["city", "By city", "City"],
+  ["channel", "Calls and messages", "How"], ["city", "By city", "City"],
 ];
-const CHANNEL: Record<string, string> = { call: "Calls", email: "Emails" };
+const CHANNEL: Record<string, string> = { call: "Calls", email: "Emails", whatsapp: "WhatsApp" };
 
 const share = (part: number, whole: number) => (part ? `${part} (${Math.round((100 * part) / whole)}%)` : "0");
 
@@ -175,7 +176,7 @@ export function Results() {
   if (!total) {
     return (
       <div className="panel stack">
-        <p className="big">Nobody is contacted yet. Results appear after your first saved call or email.</p>
+        <p className="big">Nobody is contacted yet. Results appear after your first saved call or message.</p>
         <div><Link className="btn" to="/outreach">Open today's list</Link></div>
       </div>
     );

@@ -184,6 +184,7 @@ function NeedsLook({ stats, error, researching }: {
     <section>
       <h2>Needs a look</h2>
       <DueToday />
+      <Link className="look" to="/briefs/automatic">Automatic search</Link>
       {lines.map(([to, text]) => <Link className="look" key={text} to={to}>{text}</Link>)}
     </section>
   );

@@ -39,7 +39,7 @@ class ContactEvent(Base, TimestampMixin):
     )
     #: Kept as text: many listed owners have a name and no person record.
     person_name: Mapped[str | None] = mapped_column(Str255, nullable=True)
-    #: call | email
+    #: call | email | whatsapp
     channel: Mapped[str] = mapped_column(Str32, nullable=False)
     #: One of CALL_OUTCOMES; for an email "sent", or one of REPLY_OUTCOMES.
     outcome: Mapped[str] = mapped_column(Str32, nullable=False)
@@ -60,6 +60,8 @@ class ContactEvent(Base, TimestampMixin):
 
 
 class EmailTemplate(Base, TimestampMixin):
+    """Text for an email, a WhatsApp message, or a script read on a call."""
+
     __tablename__ = "email_templates"
 
     id: Mapped[uuid.UUID] = uuid_pk()
@@ -70,6 +72,11 @@ class EmailTemplate(Base, TimestampMixin):
     signature: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     #: Offered first for companies in this country. Null suits any country.
     country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    #: email | whatsapp | call
+    channel: Mapped[str] = mapped_column(
+        Str32, nullable=False, default="email", server_default="email")
+    #: 1 for the first message, 2 and 3 for follow-ups nobody answered.
+    step: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
 
 
 class Deal(Base, TimestampMixin):
@@ -87,6 +94,8 @@ class Deal(Base, TimestampMixin):
     amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The last quote made: number, date, from, to, items, time, note, valid until.
+    quote: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class WebSearch(Base, TimestampMixin):

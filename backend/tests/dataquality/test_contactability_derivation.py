@@ -191,3 +191,10 @@ class TestUsefulProspectsAreCountedSeparately:
         report = compute_coverage(db).as_dict()
         assert report["useful_prospects"] == 0
         assert report["no_contact_prospects"] == 1
+
+
+@pytest.mark.parametrize("status", [EmailStatus.NO_MX, EmailStatus.NO_DOMAIN, EmailStatus.UNDELIVERABLE])
+def test_an_address_that_cannot_receive_mail_reaches_nobody(status):
+    dead = dict(email_address="sam@sample.example", email_status=status, email_acquisition="observed")
+    assert contactability(_input(**dead)) == Contactability.NONE
+    assert contactability(_input(**dead, organization_phone="+44 20 7946 0958")) == Contactability.COMPANY_ONLY

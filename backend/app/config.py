@@ -7,6 +7,8 @@ silently running with a well-known credential.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 from functools import lru_cache
 from typing import Literal
 
@@ -50,6 +52,8 @@ class Settings(BaseSettings):
     #: Empty means no login screen (the token is the only credential), which is
     #: the current behaviour and fine behind a private network.
     operator_password: str = ""
+    #: Asked for beside the password when set.
+    operator_email: str = ""
     #: Signs the session cookie. Falls back to the API token so a deployment
     #: that sets only OPERATOR_PASSWORD still gets a per-instance signing key.
     session_secret: str = ""
@@ -145,7 +149,12 @@ class Settings(BaseSettings):
         that sets only OPERATOR_PASSWORD still signs with a per-instance key
         rather than a constant.
         """
-        return self.session_secret or self.api_token
+        key = self.session_secret or self.api_token
+        if not key:
+            return ""
+        # Changing the email or password signs out every browser.
+        login = f"{self.operator_email.strip().lower()}\n{self.operator_password}"
+        return hmac.new(key.encode(), login.encode(), hashlib.sha256).hexdigest()
 
     def require_secrets(self) -> None:
         """Fail fast if a secret was left at its empty default.
@@ -161,6 +170,18 @@ class Settings(BaseSettings):
             missing.append("API_TOKEN (or set ALLOW_UNAUTHENTICATED=true)")
         if self.app_env == "production" and not self.postgres_password:
             missing.append("POSTGRES_PASSWORD")
+        if self.app_env == "production":
+            # This address can be reached by anybody, so the login must hold.
+            if not self.operator_email.strip():
+                missing.append("OPERATOR_EMAIL")
+            if len(self.operator_password) < 14:
+                missing.append("OPERATOR_PASSWORD of 14 characters or more")
+            if len(self.session_secret) < 32:
+                missing.append("SESSION_SECRET of 32 characters or more")
+            if not self.session_cookie_secure:
+                missing.append("SESSION_COOKIE_SECURE=true")
+            if self.allow_unauthenticated:
+                missing.append("ALLOW_UNAUTHENTICATED=false")
         if missing:
             raise RuntimeError(f"Refusing to start without: {', '.join(missing)}")
 

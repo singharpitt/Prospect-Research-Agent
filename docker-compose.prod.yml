@@ -1,0 +1,97 @@
+# The server version: built code, HTTPS, and only ports 80 and 443 open.
+# See docs/DEPLOY.md. Start with:
+#   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+name: pra-prod
+
+x-backend: &backend
+  build:
+    context: ./backend
+  image: pra-prod-backend
+  restart: unless-stopped
+  env_file: .env.production
+  environment: &backend-env
+    APP_ENV: production
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    SESSION_COOKIE_SECURE: "true"
+    ALLOW_UNAUTHENTICATED: "false"
+  volumes:
+    - evidence:/data
+  logging: &logging
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "--locale-provider=icu --icu-locale=en-US --encoding=UTF8"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    logging: *logging
+
+  api:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      ROLE: api
+    depends_on:
+      db:
+        condition: service_healthy
+    # Only Caddy can reach this port, so the address it reports is trusted.
+    command: >-
+      sh -c "alembic upgrade head &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8000/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  worker:
+    <<: *backend
+    environment:
+      <<: *backend-env
+      ROLE: worker
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "app.workers.runner"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/pra-worker-alive -mmin -2)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+    depends_on:
+      - api
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      # Keeps the certificate across restarts.
+      - caddy:/data
+    logging: *logging
+
+volumes:
+  pgdata:
+  evidence:
+  caddy:

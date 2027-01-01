@@ -80,6 +80,7 @@ export default function Briefs() {
       <div className="side">
         <h1>Briefs</h1>
         <button className="btn wide" style={{ marginBottom: 8 }} onClick={() => navigate("/briefs/new")}>New brief</button>
+        <Link className="btn line wide" style={{ marginBottom: 8 }} to="/briefs/automatic">Automatic search</Link>
         {all.map((b) => (
           <button key={b.id} className="list-btn" aria-pressed={b.id === current?.id}
             onClick={() => navigate(`/briefs/${b.id}`)}>

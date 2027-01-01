@@ -5,8 +5,8 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
-  api, type CallOutcome, type Channel, type ContactEvent, type EmailDraft, type EmailTemplate,
-  type OutreachTarget, type ReplyOutcome, type SiteCheck,
+  api, type CallOutcome, type ContactEvent, type EmailDraft, type EmailTemplate,
+  type OutreachTarget, type ReplyOutcome, type SiteCheck, type Way,
 } from "../lib/api";
 import { ago, day, onDay, safeHref, safeTel } from "../lib/format";
 import { country, outcomeWord } from "../lib/words";
@@ -22,6 +22,55 @@ function useRefresh() {
   const qc = useQueryClient();
   return () => Promise.all(["outreach", "outreach-one", "deals"].map((k) =>
     qc.invalidateQueries({ queryKey: [k] })));
+}
+
+function useTemplates() {
+  return useQuery({
+    queryKey: ["email-templates"], queryFn: () => api.get<EmailTemplate[]>("/api/email-templates"),
+  });
+}
+
+/** Days until the next message. After the third, silence is an answer. */
+const NEXT_MESSAGE = [4, 7];
+const nextMessage = (sent: number) => (sent < NEXT_MESSAGE.length ? day(NEXT_MESSAGE[sent]) : "");
+
+function Insistence({ sent }: { sent: number }) {
+  if (!sent) return null;
+  return (
+    <div className="tell">
+      {sent >= 3 ? `${sent} messages have no answer. Stop here, or call once.`
+        : `${sent === 1 ? "1 message has" : `${sent} messages have`} no answer yet. This is follow-up ${sent}.`}
+    </div>
+  );
+}
+
+/** What to say, beside the number. Written in Templates. */
+function CallScript({ target, who }: { target: OutreachTarget; who: string }) {
+  const templates = useTemplates();
+  const scripts = templates.data?.filter((t) => t.channel === "call") ?? [];
+  const [picked, setPicked] = useState<string | null>(null);
+  const current = scripts.find((t) => t.id === picked) ?? suited(scripts, target.country, 0);
+  const text = useQuery({
+    queryKey: ["script", current?.id, current?.body, target.organization_id, who], enabled: Boolean(current),
+    queryFn: () => api.post<EmailDraft>("/api/outreach/draft", {
+      organization_id: target.organization_id, template_id: current!.id, person_name: who || null,
+    }),
+  });
+  if (!current) return null;
+  return (
+    <details open>
+      <summary>What to say</summary>
+      {scripts.length > 1 ? (
+        <div className="toggles" style={{ marginBottom: 12 }}>
+          {scripts.map((t) => (
+            <button key={t.id} type="button" className="toggle" aria-pressed={t === current} onClick={() => setPicked(t.id)}>{t.name}</button>
+          ))}
+        </div>
+      ) : null}
+      {text.error ? <Failed error={text.error} what="The script" />
+        : <p style={{ whiteSpace: "pre-wrap" }}>{text.data?.body ?? "Loading…"}</p>}
+    </details>
+  );
 }
 
 export function CallForm({ target, person, onSaved }: {
@@ -70,6 +119,7 @@ export function CallForm({ target, person, onSaved }: {
         ) : null}
         {tel ? <a className="btn" href={tel}>Call {phone}</a> : <strong className="big">{phone}</strong>}
       </div>
+      <CallScript target={target} who={who} />
       <div>
         <div className="label">What happened?</div>
         <div className="toggles">
@@ -117,9 +167,9 @@ export function EmailForm({ target, person, onSaved }: {
   target: OutreachTarget; person?: string; onSaved?: (said: string) => void;
 }) {
   const refresh = useRefresh();
-  const templates = useQuery({
-    queryKey: ["email-templates"], queryFn: () => api.get<EmailTemplate[]>("/api/email-templates"),
-  });
+  const templates = useTemplates();
+  const sent = target.unanswered.email;
+  const mails = templates.data?.filter((t) => t.channel === "email") ?? [];
   const writer = useQuery({
     queryKey: ["email-writer"], queryFn: () => api.get<{ connected: boolean }>("/api/email-writer"),
   });
@@ -129,10 +179,10 @@ export function EmailForm({ target, person, onSaved }: {
   const [picked, setPicked] = useState("");
   const [draft, setDraft] = useState<EmailDraft | null>(null);
   const [opened, setOpened] = useState(false);
-  const [follow, setFollow] = useState(day(4));
+  const [follow, setFollow] = useState(nextMessage(sent));
   const [finding, setFinding] = useState("");
-  const template = picked || suited(templates.data ?? [], target.country)?.id || "";
-  const chosen = templates.data?.find((t) => t.id === template);
+  const template = picked || suited(mails, target.country, sent)?.id || "";
+  const chosen = mails.find((t) => t.id === template);
   const before = target.events.find((e) => e.channel === "email");
 
   const write = useMutation({
@@ -157,7 +207,7 @@ export function EmailForm({ target, person, onSaved }: {
   if (!target.emails.length) return <p>No email address is known for this company.</p>;
   if (templates.isLoading) return <Loading what="templates" />;
   if (templates.isError) return <Failed error={templates.error} what="Templates" />;
-  if (!templates.data!.length) {
+  if (!mails.length) {
     return <p>Write a template first. <Link to="/outreach/templates">Open templates</Link></p>;
   }
   const gmail = draft
@@ -169,13 +219,8 @@ export function EmailForm({ target, person, onSaved }: {
       {before ? (
         <div className="tell">You wrote to this company {ago(before.created_at)}, at {before.address}.</div>
       ) : null}
-      {target.check_first ? (
-        <div className="tell">
-          No page shows a limited company here, so the owner may be a sole trader. In the UK a sole trader
-          must agree before you email them. <a href={`https://find-and-update.company-information.service.gov.uk/search/companies?${new URLSearchParams({ q: target.company })}`}
-            target="_blank" rel="noreferrer noopener">Check Companies House</a>
-        </div>
-      ) : null}
+      <Insistence sent={sent} />
+      <CheckFirst target={target} />
       {chosen?.country_code && target.country && chosen.country_code !== target.country ? (
         <div className="tell">This template is for {country(chosen.country_code)}. This company is in {country(target.country)}.</div>
       ) : null}
@@ -193,7 +238,7 @@ export function EmailForm({ target, person, onSaved }: {
         </Field>
         <Field id="mail-template" label="Template" w="200px">
           <select id="mail-template" value={template} onChange={(e) => { setPicked(e.target.value); setDraft(null); }}>
-            {templates.data!.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            {mails.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </Field>
       </div>
@@ -249,9 +294,120 @@ export function EmailForm({ target, person, onSaved }: {
   );
 }
 
-/** A template for this country first, then one for any country. */
-function suited(all: EmailTemplate[], where: string | null): EmailTemplate | undefined {
-  return all.find((t) => where && t.country_code === where) ?? all.find((t) => !t.country_code) ?? all[0];
+/** The message for this turn: for this country first, then for any country. */
+function suited(all: EmailTemplate[], where: string | null, sent: number): EmailTemplate | undefined {
+  const turn = all.filter((t) => t.step === Math.min(sent + 1, 3));
+  const from = turn.length ? turn : all;
+  return from.find((t) => where && t.country_code === where) ?? from.find((t) => !t.country_code) ?? from[0];
+}
+
+function CheckFirst({ target }: { target: OutreachTarget }) {
+  if (!target.check_first) return null;
+  const search = new URLSearchParams({ q: target.company });
+  return (
+    <div className="tell">
+      No page shows a limited company here, so the owner may be a sole trader. In the UK a sole trader
+      must agree before you write to them. <a href={`https://find-and-update.company-information.service.gov.uk/search/companies?${search}`}
+        target="_blank" rel="noreferrer noopener">Check Companies House</a>
+    </div>
+  );
+}
+
+/** Opens a WhatsApp chat with the text filled in. The operator presses send. */
+export function WhatsAppForm({ target, person, onSaved }: {
+  target: OutreachTarget; person?: string; onSaved?: (said: string) => void;
+}) {
+  const refresh = useRefresh();
+  const templates = useTemplates();
+  const all = templates.data?.filter((t) => t.channel === "whatsapp") ?? [];
+  const sent = target.unanswered.whatsapp;
+  const [phone, setPhone] = useState(target.mobiles[0] ?? "");
+  const [who, setWho] = useState(person ?? target.contacts[0]?.name ?? "");
+  const [picked, setPicked] = useState("");
+  const [edited, setEdited] = useState<string | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [follow, setFollow] = useState(nextMessage(sent));
+  const chosen = all.find((t) => t.id === picked) ?? suited(all, target.country, sent);
+  const draft = useQuery({
+    queryKey: ["script", chosen?.id, chosen?.body, target.organization_id, who], enabled: Boolean(chosen),
+    queryFn: () => api.post<EmailDraft>("/api/outreach/draft", {
+      organization_id: target.organization_id, template_id: chosen!.id, person_name: who || null,
+    }),
+  });
+  const text = edited ?? draft.data?.body ?? "";
+  const save = useMutation({
+    mutationFn: () => api.post<ContactEvent>("/api/outreach/whatsapp", {
+      organization_id: target.organization_id, phone, person_name: who || null, body: text,
+      template_name: chosen?.name ?? null, follow_up_on: follow || null,
+    }),
+    onSuccess: async () => {
+      onSaved?.(`WhatsApp message to ${target.company} saved as sent.`);
+      await refresh();
+    },
+  });
+  if (!target.mobiles.length) return <p>No mobile number is known for this company.</p>;
+  if (templates.isLoading) return <Loading what="messages" />;
+  if (templates.isError) return <Failed error={templates.error} what="Messages" />;
+  return (
+    <div className="stack">
+      <Insistence sent={sent} />
+      <CheckFirst target={target} />
+      <div className="row">
+        <Field id="wa-to" label="Mobile" w="180px">
+          <select id="wa-to" value={phone} onChange={(e) => setPhone(e.target.value)}>
+            {target.mobiles.map((m) => <option key={m}>{m}</option>)}
+          </select>
+        </Field>
+        <Field id="wa-who" label="Name to use" w="200px">
+          <select id="wa-who" value={who} onChange={(e) => { setWho(e.target.value); setEdited(null); }}>
+            <option value="">Sir/Madam</option>
+            {target.contacts.map((c) => <option key={c.name}>{c.name}</option>)}
+          </select>
+        </Field>
+        {all.length ? (
+          <Field id="wa-template" label="Message" w="200px">
+            <select id="wa-template" value={chosen?.id} onChange={(e) => { setPicked(e.target.value); setEdited(null); }}>
+              {all.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </Field>
+        ) : null}
+      </div>
+      {draft.error ? <Failed error={draft.error} what="The message" /> : null}
+      <Field id="wa-body" label="Text">
+        <textarea id="wa-body" rows={7} value={text} maxLength={4000} onChange={(e) => setEdited(e.target.value)} />
+      </Field>
+      <div className="acts">
+        {text.trim() ? (
+          <a className="btn" target="_blank" rel="noreferrer noopener" onClick={() => setOpened(true)}
+            href={`https://wa.me/${phone.replace(/\D/g, "")}?text=${encodeURIComponent(text)}`}>Open in WhatsApp</a>
+        ) : null}
+        <span>Press send there, then come back.</span>
+      </div>
+      <div className="row">
+        <Field id="wa-next" label="Remind me on" w="180px">
+          <input id="wa-next" type="date" value={follow} min={day()} onChange={(e) => setFollow(e.target.value)} />
+        </Field>
+        <button className={opened ? "btn" : "btn line"} disabled={save.isPending || !text.trim()} onClick={() => save.mutate()}>
+          {save.isPending ? "Saving…" : "I sent it"}
+        </button>
+      </div>
+      <p className="note" style={{ margin: 0 }}>WhatsApp can block a number that writes to many strangers. Keep it to a few a day, one by one.</p>
+      {save.error ? <div className="alert" role="alert">Not saved. {errorText(save.error)}</div> : null}
+    </div>
+  );
+}
+
+const WAYS: [Way, string][] = [["call", "Call"], ["whatsapp", "WhatsApp"], ["email", "Email"]];
+
+export function waysFor(t: OutreachTarget): [Way, string][] {
+  const open = { call: t.phones.length, whatsapp: t.mobiles.length, email: t.emails.length };
+  return WAYS.filter(([w]) => open[w]);
+}
+
+export function ContactForm({ way, ...rest }: {
+  way: Way; target: OutreachTarget; person?: string; onSaved?: (said: string) => void;
+}) {
+  return way === "call" ? <CallForm {...rest} /> : way === "email" ? <EmailForm {...rest} /> : <WhatsAppForm {...rest} />;
 }
 
 /** Problems on the company's website. With `onPick`, one can go in the email. */
@@ -306,12 +462,13 @@ const REPLIES: ReplyOutcome[] = ["replied", "interested", "not_interested", "bou
 /** What came back after an email. Shown once something was sent. */
 export function ReplyForm({ target, onSaved }: { target: OutreachTarget; onSaved?: (said: string) => void }) {
   const refresh = useRefresh();
+  const channel = target.events.find((e) => e.outcome === "sent")?.channel;
   const [outcome, setOutcome] = useState<ReplyOutcome | null>(null);
   const [follow, setFollow] = useState("");
   const [note, setNote] = useState("");
   const save = useMutation({
     mutationFn: () => api.post<ContactEvent>("/api/outreach/replies", {
-      organization_id: target.organization_id, outcome, note: note || null, follow_up_on: follow || null,
+      organization_id: target.organization_id, channel, outcome, note: note || null, follow_up_on: follow || null,
     }),
     onSuccess: async () => {
       onSaved?.(`${target.company}: ${outcomeWord(outcome).toLowerCase()}.`);
@@ -319,11 +476,11 @@ export function ReplyForm({ target, onSaved }: { target: OutreachTarget; onSaved
       await refresh();
     },
   });
-  if (!target.events.some((e) => e.channel === "email" && e.outcome === "sent")) return null;
+  if (!channel) return null;
   return (
     <div className="stack">
       <div>
-        <div className="label">Did they answer your email?</div>
+        <div className="label">Did they answer your {channel === "email" ? "email" : "WhatsApp message"}?</div>
         <div className="toggles">
           {REPLIES.map((o) => (
             <button key={o} type="button" className="toggle" aria-pressed={o === outcome}
@@ -371,7 +528,7 @@ export function ContactHistory({ events }: { events: ContactEvent[] }) {
         <div className="fact" key={e.id}>
           <div className="head" style={{ margin: 0, alignItems: "start", flexWrap: "nowrap" }}>
             <div className="any">
-              <strong>{outcomeWord(e.outcome)}</strong>
+              <strong>{e.channel === "whatsapp" && e.outcome === "sent" ? "WhatsApp sent" : outcomeWord(e.outcome)}</strong>
               <div>
                 {[e.outcome === "sent" ? `to ${e.address}` : e.address, e.person_name, ago(e.created_at)].filter(Boolean).join(", ")}
               </div>
@@ -382,7 +539,7 @@ export function ContactHistory({ events }: { events: ContactEvent[] }) {
           </div>
           {e.body ? (
             <details>
-              <summary>{e.subject}</summary>
+              <summary>{e.subject || "Message"}</summary>
               <p style={{ whiteSpace: "pre-wrap" }}>{e.body}</p>
             </details>
           ) : null}
@@ -394,7 +551,7 @@ export function ContactHistory({ events }: { events: ContactEvent[] }) {
 
 /** Buttons and history for a company met on another screen. */
 export function ContactPanel({ organizationId, person }: { organizationId: string; person?: string }) {
-  const [form, setForm] = useState<Channel | null>(null);
+  const [form, setForm] = useState<Way | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   const one = useQuery({
     queryKey: ["outreach-one", organizationId],
@@ -413,14 +570,13 @@ export function ContactPanel({ organizationId, person }: { organizationId: strin
       {said ? <div className="tell" role="status">{said}</div> : null}
       {t.off_limits ? <p>This company is on your do-not-contact list.</p> : (
         <div className="toggles">
-          <button className="toggle" aria-pressed={form === "call"} disabled={!t.phones.length}
-            onClick={() => setForm(form === "call" ? null : "call")}>{t.phones.length ? "Call" : "No phone known"}</button>
-          <button className="toggle" aria-pressed={form === "email"} disabled={!t.emails.length}
-            onClick={() => setForm(form === "email" ? null : "email")}>{t.emails.length ? "Write an email" : "No email known"}</button>
+          {waysFor(t).map(([w, label]) => (
+            <button key={w} className="toggle" aria-pressed={form === w} onClick={() => setForm(form === w ? null : w)}>{label}</button>
+          ))}
+          {waysFor(t).length ? null : <p>No phone or email is known.</p>}
         </div>
       )}
-      {form === "call" ? <CallForm target={t} person={person} onSaved={done} /> : null}
-      {form === "email" ? <EmailForm target={t} person={person} onSaved={done} /> : null}
+      {form ? <ContactForm key={form} way={form} target={t} person={person} onSaved={done} /> : null}
       {t.off_limits ? null : <ReplyForm target={t} onSaved={done} />}
       <ContactHistory events={t.events} />
     </div>

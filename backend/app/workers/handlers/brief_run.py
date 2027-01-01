@@ -134,6 +134,10 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
     company_limit = max(1, int(brief.company_limit or 1))
     all_pasted = list(filters.get("websites") or [])
     pasted = all_pasted[:company_limit]
+    # A run may be for some of them only: what an automatic search just added.
+    only = job.payload.get("websites")
+    if only is not None:
+        pasted = [d for d in all_pasted if d in set(only)]
 
     # Websites in the brief were chosen by the operator, by hand or from a search
     # they approved. Searching again would add websites nobody looked at.
@@ -169,7 +173,8 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
             if domain not in seen_domains:
                 seen_domains.add(domain)
                 domains.append(domain)
-    domains = domains[:company_limit]
+    if only is None:
+        domains = domains[:company_limit]
 
     # The search may have taken a while; the operator can have stopped the run.
     session.refresh(run, attribute_names=["status"])
@@ -190,7 +195,7 @@ def run_brief(session: Session, job: Job) -> dict[str, Any]:
     run.counters = {
         "backend": backend.name,
         "websites_pasted": len(pasted),
-        "websites_over_limit": len(all_pasted) - len(pasted),
+        "websites_over_limit": 0 if only is not None else len(all_pasted) - len(pasted),
         "queries_built": len(queries),
         "queries_run": queries_run,
         "results_seen": results_seen,
@@ -230,6 +235,8 @@ def track_brief(session: Session, job: Job) -> dict[str, Any]:
         finish(run, BriefRunStatus.FAILED, failure[:2000])
     elif due == 0:
         finish(run, BriefRunStatus.SUCCEEDED)
+        enqueue(session, "brief.learn", {"brief_id": str(brief.id)}, priority=50.0,
+                dedup_key=f"brief.learn:{brief.id}")
         log.info("brief.run_finished", brief=str(brief.id), **run.counters)
     else:
         enqueue_tracking(session, run.id)

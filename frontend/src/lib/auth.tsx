@@ -15,7 +15,8 @@ interface AuthContextValue {
   loading: boolean;
   loginEnabled: boolean;
   authenticated: boolean;
-  login: (password: string) => Promise<void>;
+  emailRequired: boolean;
+  login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -27,6 +28,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>({
     login_enabled: false,
     authenticated: true,
+    email_required: false,
   });
 
   const refresh = useCallback(async () => {
@@ -36,7 +38,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // If /me itself cannot be reached, assume a login is needed rather than
       // silently showing the app; a closed door is the safe default.
-      setStatus({ login_enabled: true, authenticated: false });
+      setStatus({ login_enabled: true, authenticated: false, email_required: true });
     } finally {
       setLoading(false);
     }
@@ -47,8 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(
-    async (password: string) => {
-      await api.post("/api/auth/login", { password });
+    async (email: string, password: string) => {
+      await api.post("/api/auth/login", { email, password });
       await refresh();
     },
     [refresh],
@@ -69,6 +71,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loading,
         loginEnabled: status.login_enabled,
         authenticated: status.authenticated,
+        emailRequired: status.email_required,
         login,
         logout,
         refresh,

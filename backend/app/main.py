@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse
 
 from app.api import (
     auth,
+    auto_search,
     briefs,
     icp,
     organizations,
@@ -76,7 +77,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
         # Interactive docs are useful to the operator and expose no data on
         # their own; the endpoints they describe still require the token.
-        docs_url="/docs",
+        # On a public address they would only help a stranger.
+        docs_url=None if settings.app_env == "production" else "/docs",
+        openapi_url=None if settings.app_env == "production" else "/openapi.json",
         redoc_url=None,
     )
 
@@ -86,7 +89,7 @@ def create_app() -> FastAPI:
         # wildcard would let any site in a browser read the operator's data.
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         max_age=600,
     )
@@ -139,6 +142,7 @@ def create_app() -> FastAPI:
     app.include_router(reviews.router)
     app.include_router(briefs.router)
     app.include_router(outreach.router)
+    app.include_router(auto_search.router)
     app.include_router(icp.router)
     app.include_router(auth.router)
 

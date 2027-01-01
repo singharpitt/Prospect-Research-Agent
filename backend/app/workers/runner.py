@@ -36,6 +36,7 @@ from typing import Any
 from sqlalchemy import update
 
 from app.config import get_settings
+from app.core.auto_search import enqueue_due
 from app.db import session_scope
 from app.jobq import claim, complete, enqueue, fail
 from app.logging_setup import configure_logging, get_logger
@@ -389,6 +390,7 @@ class Worker:
                             dedup_key=f"maintenance.source_intake:{now:%Y%m%d%H}",
                         )
                         last_intake_sweep = now
+                    enqueue_due(session, now)
             except Exception as exc:  # noqa: BLE001
                 log.warning("worker.maintenance_failed", error=str(exc)[:200])
 

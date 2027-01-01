@@ -4,10 +4,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { useEffect, useState } from "react";
 import { Link, NavLink, useParams, useSearchParams } from "react-router-dom";
 
-import { CallForm, ContactHistory, EmailForm, ReplyForm } from "../components/outreach";
+import { ContactForm, ContactHistory, ReplyForm, waysFor } from "../components/outreach";
 import { Failed, Field, Loading, Pager, Tabs, errorText } from "../components/ui";
 import {
-  api, type Channel, type ContactList, type EmailTemplate, type OutreachList, type OutreachTarget, type OutreachView, type TodayList,
+  api, type Channel, type ContactList, type EmailTemplate, type OutreachList, type OutreachTarget, type OutreachView, type TodayList, type Way,
 } from "../lib/api";
 import { day, onDay } from "../lib/format";
 import { COUNTRIES, country, outcomeWord, plural } from "../lib/words";
@@ -85,7 +85,7 @@ function Today() {
           onClick={() => { setPicked(i.target.organization_id); setSaid(null); }}>
           <strong>{i.target.company}</strong>
           <span className="small">
-            {[i.channel === "call" ? "Call" : "Email", i.target.contacts[0]?.name, last(i.target, i.channel) || i.target.city].filter(Boolean).join(", ")}
+            {[{ call: "Call", email: "Email", whatsapp: "WhatsApp" }[i.channel], i.target.contacts[0]?.name, last(i.target, i.channel) || i.target.city].filter(Boolean).join(", ")}
           </span>
         </button>
       )) : <p>{none}</p>}
@@ -107,7 +107,7 @@ function Today() {
       <div className="main">
         {said ? <div className="tell" role="status" style={{ marginBottom: 12 }}>{said}</div> : null}
         {current ? (
-          <One key={current.target.organization_id} target={current.target} channel={current.channel} either
+          <One key={current.target.organization_id} target={current.target} channel={current.channel}
             onSaved={(text) => { setPicked(null); setSaid(text); }} />
         ) : <div className="panel"><p className="big">Nothing left for today.</p></div>}
       </div>
@@ -211,7 +211,7 @@ function Work({ channel }: { channel: Channel }) {
   );
 }
 
-function last(t: OutreachTarget, channel: Channel): string {
+function last(t: OutreachTarget, channel: Way): string {
   const event = t.events.find((e) => e.channel === channel);
   if (!event) return "";
   return event.follow_up_on ? `${outcomeWord(event.outcome).toLowerCase()}, next ${onDay(event.follow_up_on)}` : outcomeWord(event.outcome).toLowerCase();
@@ -231,8 +231,8 @@ function Empty({ channel, view, filtered }: { channel: Channel; view: OutreachVi
   );
 }
 
-function One({ target: t, channel: first, either = false, onSaved }: {
-  target: OutreachTarget; channel: Channel; either?: boolean; onSaved: (said: string) => void;
+function One({ target: t, channel: first, onSaved }: {
+  target: OutreachTarget; channel: Way; onSaved: (said: string) => void;
 }) {
   const [channel, setChannel] = useState(first);
   return (
@@ -249,17 +249,15 @@ function One({ target: t, channel: first, either = false, onSaved }: {
         </div>
       ) : <p>No person is named. Ask for the owner.</p>}
       {t.found_in ? <p className="note" style={{ margin: 0 }}>From: {t.found_in}</p> : null}
-      {either && t.phones.length && t.emails.length ? (
+      {waysFor(t).length > 1 ? (
         <div className="toggles" role="group" aria-label="How to reach them">
-          {(["call", "email"] as const).map((c) => (
-            <button key={c} className="toggle" aria-pressed={c === channel} onClick={() => setChannel(c)}>
-              {c === "call" ? "Call" : "Email"}
-            </button>
+          {waysFor(t).map(([c, label]) => (
+            <button key={c} className="toggle" aria-pressed={c === channel} onClick={() => setChannel(c)}>{label}</button>
           ))}
         </div>
       ) : null}
-      {channel === "email" ? <ReplyForm target={t} onSaved={onSaved} /> : null}
-      {channel === "call" ? <CallForm target={t} onSaved={onSaved} /> : <EmailForm target={t} onSaved={onSaved} />}
+      <ReplyForm target={t} onSaved={onSaved} />
+      <ContactForm key={channel} way={channel} target={t} onSaved={onSaved} />
       <div>
         <h3>History</h3>
         <ContactHistory events={t.events} />
@@ -268,7 +266,10 @@ function One({ target: t, channel: first, either = false, onSaved }: {
   );
 }
 
-const BLANK: Omit<EmailTemplate, "id"> = { name: "", subject: "", body: "Hello {name},\n\n", signature: "", country_code: null };
+const KINDS: Record<Way, string> = { email: "Email", whatsapp: "WhatsApp", call: "Call script" };
+const TURNS = ["first message", "follow-up 1", "follow-up 2"];
+
+const BLANK: Omit<EmailTemplate, "id"> = { name: "", subject: "", body: "Hello {name},\n\n", signature: "", country_code: null, channel: "email", step: 1 };
 
 function Templates() {
   const [picked, setPicked] = useState<string | null>(null);
@@ -286,7 +287,7 @@ function Templates() {
         {all.map((t) => (
           <button key={t.id} className="list-btn" aria-pressed={t.id === current?.id} onClick={() => setPicked(t.id)}>
             <strong>{t.name}</strong>
-            <span className="small">{t.country_code ? `Used first in ${country(t.country_code)}` : "Any country"}</span>
+            <span className="small">{[KINDS[t.channel], t.channel !== "call" && TURNS[t.step - 1], t.country_code ? country(t.country_code) : "any country"].filter(Boolean).join(", ")}</span>
           </button>
         ))}
       </div>
@@ -301,8 +302,12 @@ function TemplateForm({ template, onSaved }: { template?: EmailTemplate; onSaved
   const refresh = () => qc.invalidateQueries({ queryKey: ["email-templates"] });
   const save = useMutation({
     mutationFn: () => {
-      const { name, subject, body, signature, country_code } = d;
-      const content = { name, subject, body, signature, country_code };
+      const { name, body, country_code, channel, step } = d;
+      const mail = channel === "email";
+      const content = {
+        name, body, country_code, channel, step: channel === "call" ? 1 : step,
+        subject: mail ? d.subject : "", signature: mail ? d.signature : "",
+      };
       return template
         ? api.patch<EmailTemplate>(`/api/email-templates/${template.id}`, content)
         : api.post<EmailTemplate>("/api/email-templates", content);
@@ -321,6 +326,20 @@ function TemplateForm({ template, onSaved }: { template?: EmailTemplate; onSaved
   return (
     <form className="panel stack" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       <Field id="t-name" label="Template name, only you see it"><input id="t-name" value={d.name} onChange={put("name")} required maxLength={128} /></Field>
+      <div className="row">
+        <Field id="t-channel" label="Used for" w="180px">
+          <select id="t-channel" value={d.channel} onChange={(e) => { save.reset(); setD({ ...d, channel: e.target.value as Way }); }}>
+            {Object.entries(KINDS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </Field>
+        {d.channel === "call" ? null : (
+          <Field id="t-step" label="When" w="180px">
+            <select id="t-step" value={d.step} onChange={(e) => { save.reset(); setD({ ...d, step: Number(e.target.value) }); }}>
+              {TURNS.map((label, i) => <option key={label} value={i + 1}>{label}</option>)}
+            </select>
+          </Field>
+        )}
+      </div>
       <Field id="t-country" label="Use first for companies in">
         <select id="t-country" value={d.country_code ?? ""}
           onChange={(e) => { save.reset(); setD({ ...d, country_code: e.target.value || null }); }}>
@@ -328,13 +347,15 @@ function TemplateForm({ template, onSaved }: { template?: EmailTemplate; onSaved
           {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
         </select>
       </Field>
-      <Field id="t-subject" label="Subject"><input id="t-subject" value={d.subject} onChange={put("subject")} required maxLength={512} /></Field>
+      {d.channel === "email" ? <Field id="t-subject" label="Subject"><input id="t-subject" value={d.subject} onChange={put("subject")} required maxLength={512} /></Field> : null}
       <Field id="t-body" label="Message"><textarea id="t-body" rows={12} value={d.body} onChange={put("body")} required /></Field>
       <p className="note" style={{ margin: 0 }}>
         {"{name}, {company}, {product} and {city} are filled in for each company. {finding} is the website problem you pick, or nothing."}
       </p>
+      {d.channel === "email" ? <>
       <Field id="t-sign" label="Signature"><textarea id="t-sign" rows={4} value={d.signature} onChange={put("signature")} /></Field>
       <p className="note" style={{ margin: 0 }}>The signature is added on this computer. The AI service never gets it.</p>
+      </> : null}
       {failure ? <div className="alert" role="alert">Not saved. {errorText(failure)}</div> : null}
       {save.isSuccess ? <div className="tell" role="status">Saved.</div> : null}
       <div className="acts">

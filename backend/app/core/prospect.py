@@ -516,6 +516,14 @@ def evaluate(candidate: ProspectInput) -> AcceptanceResult:
     )
 
 
+#: A shared mailbox, or an address that cannot receive mail at all. Acceptance
+#: refuses both, and contactability must agree with it.
+_NOBODY_READS = frozenset({
+    EmailStatus.ROLE_ACCOUNT, EmailStatus.INVALID_SYNTAX, EmailStatus.NO_DOMAIN,
+    EmailStatus.NO_MX, EmailStatus.DISPOSABLE, EmailStatus.UNDELIVERABLE,
+})
+
+
 def contactability(prospect: ProspectInput) -> Contactability:
     """By what means, specifically, this person can be reached.
 
@@ -535,7 +543,7 @@ def contactability(prospect: ProspectInput) -> Contactability:
     """
     if (
         prospect.email_address
-        and prospect.email_status != EmailStatus.ROLE_ACCOUNT
+        and prospect.email_status not in _NOBODY_READS
         # An inferred address is not a way to reach this person; it is a guess
         # about one. Reporting it as PERSON_EMAIL contradicted the acceptance
         # rule that refuses it, and the two must agree (D-081).

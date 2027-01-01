@@ -181,3 +181,49 @@ def test_a_finding_and_a_country_reach_the_draft(api, db):  # noqa: F811
     assert full["body"] == "Hello Sir/Madam,\n\nA link is broken.\n\nBye"
     site = api.get(f"/api/organizations/{org.id}/site-check").json()
     assert site == {"read_at": None, "live": False, "findings": []}
+
+
+def test_whatsapp_goes_to_mobiles_and_counts_unanswered_messages(api, db):  # noqa: F811
+    org = _org(db, "Acme", phone="+919839011111", country_code="IN")
+    _org(db, "Land Line", phone="+915322400000", country_code="IN")
+    db.commit()
+    day = {i["target"]["company"]: i["target"]["mobiles"] for i in _day(api)["fresh"]}
+    assert day == {"Acme": ["+919839011111"], "Land Line": []}
+
+    def send(follow):
+        return api.post("/api/outreach/whatsapp", json={
+            "organization_id": str(org.id), "phone": "+919839011111", "body": "Hello",
+            "template_name": "WA", "follow_up_on": follow})
+
+    send("2027-01-02")
+    due, = _day(api)["due"]
+    assert (due["channel"], due["target"]["unanswered"]) == ("whatsapp", {"email": 0, "whatsapp": 1})
+    send("2027-01-09")
+    assert _day(api)["due"] == []
+    assert _reply(api, org, "interested").status_code == 409, "no email was sent"
+    assert _reply(api, org, "interested", channel="whatsapp").status_code == 201
+    assert api.get(f"/api/organizations/{org.id}/outreach").json()["unanswered"]["whatsapp"] == 0
+    got = api.get("/api/outreach/results").json()
+    assert [r["name"] for r in got["channel"]] == ["whatsapp"]
+    assert (got["template"][0]["name"], got["template"][0]["interested"]) == ("WA", 1)
+
+
+def test_a_script_needs_no_subject_but_an_email_does(api, db):  # noqa: F811
+    body = {"name": "Script", "body": "Hello {name}", "channel": "call"}
+    assert api.post("/api/email-templates", json=body).status_code == 201
+    assert api.post("/api/email-templates", json={**body, "name": "x", "channel": "email"}).status_code == 422
+    assert api.post("/api/email-templates", json={**body, "name": "y", "step": 4}).status_code == 422
+
+
+def test_a_quote_gets_a_number_and_moves_the_deal(api, db):  # noqa: F811
+    a, b = _org(db, "Acme"), _org(db, "Bolt")
+    db.commit()
+    quote = {"made_on": "2027-01-02", "sender": "Me", "receiver": "Acme", "currency": "INR",
+             "items": [{"what": "Stock sheet", "amount": 4000}, {"what": "Training", "amount": 999.5}]}
+    one = api.put(f"/api/organizations/{a.id}/quote", json=quote).json()
+    assert (one["stage"], one["amount"], one["quote"]["number"]) == ("quote", 4999.5, "Q-2027-001")
+    assert api.put(f"/api/organizations/{b.id}/quote", json=quote).json()["quote"]["number"] == "Q-2027-002"
+    api.put(f"/api/organizations/{a.id}/deal", json={"stage": "won", "amount": 4999.5})
+    again = api.put(f"/api/organizations/{a.id}/quote", json=quote).json()
+    assert (again["stage"], again["quote"]["number"]) == ("won", "Q-2027-001")
+    assert api.put(f"/api/organizations/{a.id}/quote", json={**quote, "items": []}).status_code == 422

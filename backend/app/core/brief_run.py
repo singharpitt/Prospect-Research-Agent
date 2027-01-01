@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.brief_scope import brief_results, organization_ids
 from app.jobq import enqueue
 from app.models.base import JobStatus
-from app.models.brief import Brief, BriefRun, BriefRunStatus
+from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
 from app.models.ops import Job
 from app.models.person import Person
 
@@ -37,6 +37,32 @@ def enqueue_tracking(session: Session, run_id: uuid.UUID) -> None:
         run_after=datetime.now(timezone.utc) + TRACK_INTERVAL,
         dedup_key=f"brief.track:{run_id}",
     )
+
+
+def is_running(session: Session, brief_id: uuid.UUID) -> bool:
+    return session.scalar(select(BriefRun.id).where(
+        BriefRun.brief_id == brief_id, BriefRun.status == BriefRunStatus.RUNNING
+    ).limit(1)) is not None
+
+
+def start_run(session: Session, brief: Brief, *, websites: list[str] | None = None) -> BriefRun:
+    """Queue a run. ``websites`` limits it to some of the brief's own list."""
+    run = BriefRun(
+        brief_id=brief.id, status=BriefRunStatus.RUNNING.value,
+        started_at=datetime.now(timezone.utc),
+    )
+    if brief.status == BriefStatus.DRAFT:
+        brief.status = BriefStatus.ACTIVE
+    session.add(run)
+    session.flush()
+    payload: dict = {"brief_run_id": str(run.id), "brief_id": str(brief.id)}
+    if websites is not None:
+        payload["websites"] = websites
+    enqueue(session, "brief.run", payload, priority=70.0, dedup_key=f"brief.run:{run.id}")
+    # Queued here rather than by brief.run, so a run whose first job dies is
+    # still noticed and closed.
+    enqueue_tracking(session, run.id)
+    return run
 
 
 def _belongs(brief: Brief, org_ids: list[uuid.UUID], session: Session):

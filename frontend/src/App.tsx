@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Navigate, NavLink, Route, Routes, useLocation, useParams } from "react-router-dom";
 
 import { useAuth } from "./lib/auth";
+import AutoSearches from "./pages/AutoSearches";
 import Briefs from "./pages/Briefs";
 import Companies from "./pages/Companies";
 import Company from "./pages/Company";
@@ -10,6 +11,7 @@ import Import from "./pages/Import";
 import Login from "./pages/Login";
 import Outreach from "./pages/Outreach";
 import People from "./pages/People";
+import Quote from "./pages/Quote";
 import Review from "./pages/Review";
 import Scoring from "./pages/Scoring";
 import System from "./pages/System";
@@ -109,6 +111,8 @@ export default function App() {
           <Route path="/companies/import" element={<Import />} />
           <Route path="/companies/:id" element={<Company />} />
           <Route path="/briefs" element={<Briefs />} />
+          <Route path="/briefs/automatic" element={<AutoSearches />} />
+          <Route path="/quote/:id" element={<Quote />} />
           <Route path="/briefs/:id" element={<Briefs />} />
           <Route path="/scoring" element={<Scoring />} />
           <Route path="/system" element={<System />} />

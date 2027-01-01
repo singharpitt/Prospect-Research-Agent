@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -44,6 +44,7 @@ log = get_logger(__name__)
 router = APIRouter(prefix="/api", tags=["outreach"], dependencies=[Depends(require_token)])
 
 Channel = Literal["call", "email"]
+Written = Literal["email", "whatsapp"]
 
 
 class EventOut(BaseModel):
@@ -84,6 +85,10 @@ class TargetOut(BaseModel):
     contacts: list[ContactOut]
     phones: list[str]
     emails: list[str]
+    #: Numbers that may be on WhatsApp.
+    mobiles: list[str]
+    #: Messages sent in a row with no answer, for choosing a follow-up.
+    unanswered: dict[str, int]
     events: list[EventOut]
     off_limits: bool = False
 
@@ -113,6 +118,8 @@ def _out(t: Target, *, off_limits: bool = False) -> TargetOut:
         limited=t.limited, check_first=t.check_first, score=org.icp_score,
         found_in=t.found_in, contacts=[ContactOut.model_validate(c) for c in t.contacts],
         phones=[] if off_limits else t.phones, emails=[] if off_limits else t.emails,
+        mobiles=[] if off_limits else t.mobiles,
+        unanswered={c: t.unanswered(c) for c in ("email", "whatsapp")},
         events=[EventOut.model_validate(e) for e in t.events], off_limits=off_limits,
     )
 
@@ -271,8 +278,29 @@ def log_email(body: EmailIn, db: Session = Depends(get_db)) -> EventOut:
     ))
 
 
+class WhatsAppIn(BaseModel):
+    organization_id: uuid.UUID
+    phone: str = Field(min_length=8, max_length=32)
+    person_name: str | None = Field(None, max_length=255)
+    body: str = Field(min_length=1, max_length=4000)
+    template_name: str | None = Field(None, max_length=128)
+    follow_up_on: date | None = None
+
+
+@router.post("/outreach/whatsapp", response_model=EventOut, status_code=201)
+def log_whatsapp(body: WhatsAppIn, db: Session = Depends(get_db)) -> EventOut:
+    org = _organization(db, body.organization_id)
+    _may_contact(db, org)
+    return _save(db, ContactEvent(
+        organization_id=org.id, channel="whatsapp", outcome="sent", address=body.phone,
+        person_name=body.person_name or None, body=body.body,
+        template_name=body.template_name or None, follow_up_on=body.follow_up_on,
+    ))
+
+
 class ReplyIn(BaseModel):
     organization_id: uuid.UUID
+    channel: Written = "email"
     outcome: Literal["replied", "interested", "not_interested", "bounced"]
     note: str | None = Field(None, max_length=4000)
     follow_up_on: date | None = None
@@ -280,18 +308,18 @@ class ReplyIn(BaseModel):
 
 @router.post("/outreach/replies", response_model=EventOut, status_code=201)
 def log_reply(body: ReplyIn, db: Session = Depends(get_db)) -> EventOut:
-    """What came back after the last email to this company."""
+    """What came back after the last message to this company."""
     org = _organization(db, body.organization_id)
     sent = db.scalar(
         select(ContactEvent)
-        .where(ContactEvent.organization_id == org.id, ContactEvent.channel == "email",
+        .where(ContactEvent.organization_id == org.id, ContactEvent.channel == body.channel,
                ContactEvent.outcome == "sent", ContactEvent.undone_at.is_(None))
         .order_by(ContactEvent.created_at.desc()).limit(1)
     )
     if sent is None:
-        raise HTTPException(409, "No email to this company is saved yet.")
+        raise HTTPException(409, "No message to this company is saved yet.")
     return _save(db, ContactEvent(
-        organization_id=org.id, channel="email", outcome=body.outcome, address=sent.address,
+        organization_id=org.id, channel=body.channel, outcome=body.outcome, address=sent.address,
         person_name=sent.person_name, note=(body.note or "").strip() or None,
         follow_up_on=body.follow_up_on,
     ))
@@ -311,7 +339,7 @@ def undo_event(event_id: uuid.UUID, db: Session = Depends(get_db)) -> EventOut:
 
 
 class TodayItem(BaseModel):
-    channel: Channel
+    channel: Literal["call", "email", "whatsapp"]
     target: TargetOut
 
 
@@ -389,6 +417,7 @@ class DealOut(BaseModel):
     since: datetime
     #: False while it is only an "Interested" answer nobody has worked on.
     saved: bool
+    quote: dict | None = None
 
 
 def _currency(org: Organization) -> str:
@@ -399,7 +428,7 @@ def _deal_out(deal: Deal, org: Organization, person: str | None) -> DealOut:
     return DealOut(
         organization_id=org.id, company=org.canonical_name, country=org.country_code,
         person=person, stage=deal.stage, amount=deal.amount, currency=deal.currency,
-        note=deal.note, since=deal.updated_at, saved=True,
+        note=deal.note, since=deal.updated_at, saved=True, quote=deal.quote,
     )
 
 
@@ -439,6 +468,48 @@ def save_deal(
         db.add(deal)
     deal.stage, deal.amount, deal.currency = body.stage, body.amount, body.currency
     deal.note = (body.note or "").strip() or None
+    db.commit()
+    db.refresh(deal)
+    return _deal_out(deal, org, None)
+
+
+class QuoteItem(BaseModel):
+    what: str = Field(min_length=1, max_length=300)
+    amount: Decimal = Field(ge=0, max_digits=12, decimal_places=2)
+
+
+class QuoteIn(BaseModel):
+    made_on: date
+    sender: str = Field(min_length=1, max_length=1000)
+    receiver: str = Field(min_length=1, max_length=1000)
+    items: list[QuoteItem] = Field(min_length=1, max_length=30)
+    currency: str = Field(pattern="^[A-Z]{3}$")
+    time_needed: str = Field("", max_length=200)
+    valid_until: date | None = None
+    note: str = Field("", max_length=2000)
+
+
+@router.put("/organizations/{organization_id}/quote", response_model=DealOut)
+def save_quote(
+    organization_id: uuid.UUID, body: QuoteIn, db: Session = Depends(get_db)
+) -> DealOut:
+    """Keep the quote on the deal. A quote moves an open deal to "Quote sent"."""
+    org = _organization(db, organization_id)
+    deal = db.scalar(select(Deal).where(Deal.organization_id == org.id))
+    if deal is None:
+        deal = Deal(organization_id=org.id, stage="quote")
+        db.add(deal)
+    elif deal.stage in ("interested", "meeting"):
+        deal.stage = "quote"
+    number = (deal.quote or {}).get("number")
+    if not number:
+        prefix = f"Q-{body.made_on.year}-"
+        used = db.scalars(select(Deal.quote["number"].astext).where(
+            Deal.quote["number"].astext.startswith(prefix, autoescape=True)))
+        number = f"{prefix}{max((int(n.removeprefix(prefix)) for n in used), default=0) + 1:03}"
+    deal.amount = sum(i.amount for i in body.items)
+    deal.currency = body.currency
+    deal.quote = {**body.model_dump(mode="json"), "number": number}
     db.commit()
     db.refresh(deal)
     return _deal_out(deal, org, None)
@@ -512,12 +583,22 @@ def live_site_check(organization_id: uuid.UUID, db: Session = Depends(get_db)) -
 
 class TemplateIn(BaseModel):
     name: str = Field(min_length=1, max_length=128)
-    subject: str = Field(min_length=1, max_length=512)
+    #: Only an email has one.
+    subject: str = Field("", max_length=512)
     body: str = Field(min_length=1, max_length=10000)
+    channel: Literal["email", "whatsapp", "call"] = "email"
+    step: int = Field(1, ge=1, le=3)
     signature: str = Field("", max_length=2000)
     country_code: str | None = Field(None, pattern="^[A-Z]{2}$")
 
-    @field_validator("name", "subject", "body")
+    @model_validator(mode="after")
+    def _email_has_subject(self) -> "TemplateIn":
+        self.subject = self.subject.strip()
+        if self.channel == "email" and not self.subject:
+            raise ValueError("an email needs a subject")
+        return self
+
+    @field_validator("name", "body")
     @classmethod
     def _not_blank(cls, value: str) -> str:
         if not value.strip():

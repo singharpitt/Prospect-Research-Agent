@@ -591,11 +591,13 @@ export interface IcpProfile {
 export interface AuthStatus {
   login_enabled: boolean;
   authenticated: boolean;
+  email_required: boolean;
 }
 
 // --- Outreach -------------------------------------------------------------
 
 export type Channel = "call" | "email";
+export type Way = Channel | "whatsapp";
 export type OutreachView = "due" | "new" | "later" | "interested" | "done";
 export type CallOutcome =
   | "no_answer" | "call_back" | "interested" | "not_interested" | "wrong_number";
@@ -604,7 +606,7 @@ export type ReplyOutcome = "replied" | "interested" | "not_interested" | "bounce
 
 export interface ContactEvent {
   id: string;
-  channel: Channel;
+  channel: Way;
   outcome: CallOutcome | ReplyOutcome | "sent";
   person_name: string | null;
   address: string | null;
@@ -630,6 +632,8 @@ export interface OutreachTarget {
   contacts: { name: string; role: string | null; phone: string | null; email: string | null }[];
   phones: string[];
   emails: string[];
+  mobiles: string[];
+  unanswered: Record<"email" | "whatsapp", number>;
   events: ContactEvent[];
   off_limits: boolean;
 }
@@ -645,7 +649,7 @@ export interface OutreachList {
 
 export interface ContactList { id: string; name: string; count: number }
 
-export interface TodayItem { channel: Channel; target: OutreachTarget }
+export interface TodayItem { channel: Way; target: OutreachTarget }
 
 export interface TodayList {
   due: TodayItem[];
@@ -677,6 +681,40 @@ export interface Deal {
   note: string | null;
   since: string;
   saved: boolean;
+  quote: Quote | null;
+}
+
+export interface Quote {
+  number?: string;
+  made_on: string;
+  sender: string;
+  receiver: string;
+  /** Amounts come back as text, so that no digit is lost. */
+  items: { what: string; amount: string | number }[];
+  currency: string;
+  time_needed: string;
+  valid_until: string | null;
+  note: string;
+}
+
+export interface AutoSearch {
+  id: string;
+  name: string;
+  country_code: string;
+  places: string[];
+  queries: string[];
+  per_day: number;
+  shopify_only: boolean;
+  enabled: boolean;
+  icp_profile_key: string | null;
+  brief_id: string | null;
+  last_run_at: string | null;
+  last_result: {
+    searched?: number; reused?: number; websites_seen?: number; websites_added?: number;
+    set_aside?: number; stopped?: string | null;
+  } | null;
+  left: number;
+  next_run_at: string | null;
 }
 
 export interface SiteFinding { kind: string; sentence: string; url: string }
@@ -694,6 +732,8 @@ export interface EmailTemplate {
   body: string;
   signature: string;
   country_code: string | null;
+  channel: Way;
+  step: number;
 }
 
 export interface EmailDraft {

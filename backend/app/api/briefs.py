@@ -27,11 +27,10 @@ from app.api.system import _csv_safe
 from app.config import get_settings
 from app.core import company_search
 from app.core.brief import BriefValidationError, validate_brief_config
-from app.core.brief_run import cancel_waiting_jobs, enqueue_tracking, refresh_counters
+from app.core.brief_run import cancel_waiting_jobs, is_running, refresh_counters, start_run
 from app.core.brief_scope import brief_results, source_key
 from app.core.search import SearchError, get_search_backend
 from app.db import get_db
-from app.jobq import enqueue
 from app.models.brief import Brief, BriefRun, BriefRunStatus, BriefStatus
 from app.models.base import ProspectStatus
 from app.models.evidence import Source
@@ -270,33 +269,9 @@ def run_brief(brief_id: uuid.UUID, db: Session = Depends(get_db)) -> BriefRunOut
     ).scalar_one_or_none()
     if brief is None:
         raise HTTPException(404, "brief not found")
-    running = db.scalar(
-        select(BriefRun.id).where(
-            BriefRun.brief_id == brief_id, BriefRun.status == BriefRunStatus.RUNNING
-        )
-    )
-    if running is not None:
+    if is_running(db, brief_id):
         raise HTTPException(409, "this brief is already running")
-
-    run = BriefRun(
-        brief_id=brief.id, status=BriefRunStatus.RUNNING.value,
-        started_at=datetime.now(timezone.utc),
-    )
-    if brief.status == BriefStatus.DRAFT:
-        brief.status = BriefStatus.ACTIVE
-    db.add(run)
-    db.flush()
-
-    enqueue(
-        db,
-        "brief.run",
-        {"brief_run_id": str(run.id), "brief_id": str(brief.id)},
-        priority=70.0,
-        dedup_key=f"brief.run:{run.id}",
-    )
-    # Queued here rather than by brief.run, so a run whose first job dies is
-    # still noticed and closed.
-    enqueue_tracking(db, run.id)
+    run = start_run(db, brief)
     db.commit()
     db.refresh(run)
 
