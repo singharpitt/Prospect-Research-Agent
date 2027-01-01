@@ -175,7 +175,7 @@ class TestTheForeignMailboxInvariant:
     @staticmethod
     def _verdict(full_name, address, primary_domain):
         from app.core.normalize import registrable_domain
-        from app.ops.validate import _flatten
+        from app.core.normalize import _flatten
 
         local, _, domain = address.partition("@")
         email_host = registrable_domain(domain) or domain

@@ -402,3 +402,27 @@ _COUNTRY_NAME_TO_ISO: dict[str, str] = {
     "DENMARK": "DK", "FINLAND": "FI", "BELGIUM": "BE", "AUSTRIA": "AT",
     "NEW ZEALAND": "NZ", "SINGAPORE": "SG", "INDIA": "IN",
 }
+
+
+def _flatten(value: str | None) -> str:
+    """Lowercase and drop the separators that a local part omits.
+
+    An address writes "Anne O'Brien" as `aobrien` or `anne.obrien`; comparing
+    against the name unchanged never matches.
+    """
+    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
+
+
+def mailbox_is_theirs(full_name: str | None, address: str, employer: str | None) -> bool:
+    """On the employer's domain, or naming the person; otherwise it is somebody else's."""
+    local, _, domain = address.partition("@")
+    email_host = registrable_domain(domain) or domain
+    if email_host and email_host == (registrable_domain(employer or "") or employer):
+        return True
+    # Every token counts, however short: a minimum length erased Chinese,
+    # Korean and Vietnamese names, so "Bo Ng" with `bo@` was called false.
+    tokens = {
+        flat for t in (full_name or "").replace(".", " ").replace("-", " ").split()
+        if (flat := _flatten(t))
+    }
+    return any(t in _flatten(local) for t in tokens)

@@ -516,15 +516,6 @@ def _provenance_makes_no_false_ownership_claim(session: Session):
     return len(offenders), offenders
 
 
-def _flatten(value: str) -> str:
-    """Lowercase and drop the separators that a local part omits.
-
-    An address writes "Anne O'Brien" as `aobrien` or `anne.obrien`; comparing
-    against the name unchanged never matches.
-    """
-    return "".join(ch for ch in (value or "").lower() if ch.isalnum())
-
-
 @check("person_email_is_not_a_foreign_role_mailbox", "high")
 def _person_email_not_foreign_role_mailbox(session: Session):
     """A person's email must sit on their employer's domain or name them.
@@ -534,7 +525,7 @@ def _person_email_not_foreign_role_mailbox(session: Session):
     linked a client project, and `enquiries@dba.org.uk` attributed to Lewis
     Woodham because his employer's page carries a trade-body badge (D-053).
     """
-    from app.core.normalize import registrable_domain
+    from app.core.normalize import mailbox_is_theirs
     from app.models.person import Email, Person
 
     offenders = []
@@ -546,25 +537,7 @@ def _person_email_not_foreign_role_mailbox(session: Session):
     ).all()
 
     for full_name, address, primary_domain in rows:
-        local, _, domain = address.partition("@")
-        email_host = registrable_domain(domain) or domain
-        company_host = registrable_domain(primary_domain or "") or (primary_domain or "")
-        if email_host and company_host and email_host == company_host:
-            continue
-        # Off the employer's domain the local part has to name them. Every
-        # token counts, however short: a `len >= 3` filter erased Chinese,
-        # Korean and Vietnamese names entirely, leaving an empty token set that
-        # fell straight through to a violation -- so "Bo Ng" with `bo@` was
-        # reported as a false attribution. Separators are stripped from the
-        # name as well as the local part, or "Anne O'Brien" could never match
-        # `aobrien@`.
-        tokens = {
-            stripped
-            for t in (full_name or "").replace(".", " ").replace("-", " ").split()
-            if (stripped := _flatten(t))
-        }
-        flat = _flatten(local)
-        if tokens and any(t in flat for t in tokens):
+        if mailbox_is_theirs(full_name, address, primary_domain):
             continue
         offenders.append(f"{full_name}: {address} (employer {primary_domain})")
 

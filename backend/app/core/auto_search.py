@@ -18,15 +18,17 @@ from app.core import company_search, site_facts, world
 from app.core.brief import MAX_WEBSITES
 from app.core.brief_run import is_running, start_run
 from app.core.brief_scope import organization_ids
+from app.core.normalize import mailbox_is_theirs
 from app.core.search import SearchError
 from app.jobq import enqueue
+from app.jobq.keys import evaluate_organization
 from app.logging_setup import get_logger
 from app.models.auto_search import AutoSearch
 from app.models.base import JobStatus, OrgStatus
 from app.models.brief import Brief, BriefStatus
 from app.models.ops import Job
 from app.models.organization import Organization
-from app.models.person import Person
+from app.models.person import Email, Person
 
 log = get_logger(__name__)
 
@@ -162,6 +164,22 @@ def run(session: Session, settings: Settings, plan: AutoSearch) -> dict:
     return plan.last_result
 
 
+def _drop_foreign_mailboxes(session: Session, org: Organization) -> None:
+    """A page may print a partner's address beside a person; writing there reaches a stranger."""
+    wrong = [
+        email for email, name in session.execute(
+            select(Email, Person.full_name).join(Person, Person.id == Email.person_id)
+            .where(Email.organization_id == org.id))
+        if not mailbox_is_theirs(name, email.address, org.primary_domain)
+    ]
+    for email in wrong:
+        session.delete(email)
+    if wrong:
+        enqueue(session, "prospect.evaluate", {"organization_id": str(org.id)},
+                dedup_key=evaluate_organization(org.id))
+        session.commit()
+
+
 def after_reading(session: Session, brief: Brief) -> dict:
     """Learn names from the saved pages; set aside what is outside the search's area."""
     plan = session.scalar(select(AutoSearch).where(AutoSearch.brief_id == brief.id))
@@ -174,6 +192,8 @@ def after_reading(session: Session, brief: Brief) -> dict:
         org = session.get(Organization, org_id)
         if org is None or org.status not in (OrgStatus.QUALIFIED, OrgStatus.ACTIVE):
             continue
+        if plan or country:
+            _drop_foreign_mailboxes(session, org)
         saved = site_facts.pages(session, org)
         if not saved:
             continue
@@ -191,6 +211,11 @@ def after_reading(session: Session, brief: Brief) -> dict:
             # Filters and the email caution go by the company's country.
             if not outside and not org.country_code:
                 org.country_code = country.code
+                org.attribute_provenance = {**(org.attribute_provenance or {}), "country_code": {
+                    "state": "inferred", "source": "world.search",
+                    "observed_at": datetime.now(timezone.utc).isoformat(),
+                    "detail": f"found searching {country.name}, and its pages agree",
+                }}
         if outside:
             org.status = OrgStatus.ARCHIVED
             aside += 1

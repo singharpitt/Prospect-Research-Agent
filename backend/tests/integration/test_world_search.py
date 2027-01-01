@@ -190,6 +190,31 @@ def test_reading_sets_aside_only_what_shows_no_sign_of_the_country(api, db, tmp_
     assert far.status == OrgStatus.ARCHIVED and far.country_code is None
     assert [o.status for o in (named, phoned, ending)] == [OrgStatus.QUALIFIED] * 3
     assert named.country_code == "DE"
+    assert named.attribute_provenance["country_code"]["state"] == "inferred"
+
+
+def test_a_partners_address_is_not_kept_as_a_persons_own(api, db):  # noqa: F811
+    from app.models.base import EmailStatus
+    from app.models.person import Email, Person
+    org = _org(db, "Invented One", primary_domain="one.de")
+    person = Person(organization_id=org.id, full_name="Sam Sample", normalized_name="sam sample")
+    db.add(person)
+    db.flush()
+    for address in ("office@one.de", "sam.private@mail.example", "other@partner.example"):
+        db.add(Email(person_id=person.id, organization_id=org.id, address=address,
+                     local_part=address.split("@")[0], domain=address.split("@")[1],
+                     status=EmailStatus.UNKNOWN))
+    brief = db.get(Brief, __import__("uuid").UUID(_brief(db, "World: Germany", org)))
+    brief.geography = {"country": "DE"}
+    db.commit()
+    left = lambda: sorted(db.scalars(select(Email.address)))  # noqa: E731
+    auto_search.after_reading(db, brief)
+    assert len(left()) == 3, "a brief the operator filled is left alone"
+    brief.notes = world.WORLD_NOTE
+    db.commit()
+    auto_search.after_reading(db, brief)
+    assert left() == ["office@one.de", "sam.private@mail.example"]
+    assert db.scalar(select(Job.id).where(Job.job_type == "prospect.evaluate"))
 
 
 def _found(db, industry, country, *domains, city=""):
