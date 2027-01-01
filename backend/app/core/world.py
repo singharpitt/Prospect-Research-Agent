@@ -105,6 +105,18 @@ _GROUPS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("catering", "Catering and events", "catering company"),
         ("laundries", "Laundry and cleaning", "commercial laundry and cleaning company"),
     ),
+    "Bookings and customers": (
+        ("restaurants", "Restaurants", "independent family restaurant"),
+        ("salons", "Salons and spas", "beauty salon and spa"),
+        ("gyms", "Gyms and studios", "independent gym fitness studio"),
+        ("pharmacies", "Pharmacies", "independent pharmacy"),
+        ("opticians", "Opticians", "independent optician"),
+        ("vets", "Vets", "veterinary clinic"),
+        ("training", "Training centres", "private training centre courses"),
+        ("travel", "Travel and tours", "travel agency tour operator"),
+        ("rentals", "Equipment rental", "equipment rental company"),
+        ("property", "Property managers", "property management company"),
+    ),
     "Building": (
         ("construction", "Construction firms", "construction company"),
         ("interiors", "Interior fit-out", "interior fit out contractor"),
