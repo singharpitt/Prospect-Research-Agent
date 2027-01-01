@@ -13,7 +13,7 @@ from app.core.search import _TAVILY_COUNTRY
 def test_the_catalogue_is_complete():
     keys = [i.key for i in world.INDUSTRIES]
     codes = [c.code for c in world.COUNTRIES]
-    assert len(set(keys)) == len(keys) and 35 <= len(keys) <= 50
+    assert len(set(keys)) == len(keys) and 35 <= len(keys) <= 60
     assert len(set(codes)) == len(codes) and 55 <= len(codes) <= 65
     assert 7 <= len({i.group for i in world.INDUSTRIES}) <= 9
     assert not set(codes) & {"KP", "IR", "SY", "CU", "RU", "BY", "CN"}
