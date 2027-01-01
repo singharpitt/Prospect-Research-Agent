@@ -220,7 +220,7 @@ export function EmailForm({ target, person, onSaved }: {
         <div className="tell">You wrote to this company {ago(before.created_at)}, at {before.address}.</div>
       ) : null}
       <Insistence sent={sent} />
-      <CheckFirst target={target} />
+      <CheckFirst target={target} email />
       {chosen?.country_code && target.country && chosen.country_code !== target.country ? (
         <div className="tell">This template is for {country(chosen.country_code)}. This company is in {country(target.country)}.</div>
       ) : null}
@@ -301,8 +301,15 @@ function suited(all: EmailTemplate[], where: string | null, sent: number): Email
   return from.find((t) => where && t.country_code === where) ?? from.find((t) => !t.country_code) ?? from[0];
 }
 
-function CheckFirst({ target }: { target: OutreachTarget }) {
+function CheckFirst({ target, email }: { target: OutreachTarget; email?: boolean }) {
   if (!target.check_first) return null;
+  if (target.country !== "GB") {
+    return email ? (
+      <div className="tell">
+        In {country(target.country)}, companies usually must agree before a marketing email. Call first and ask.
+      </div>
+    ) : null;
+  }
   const search = new URLSearchParams({ q: target.company });
   return (
     <div className="tell">

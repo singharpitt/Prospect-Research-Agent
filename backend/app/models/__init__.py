@@ -51,6 +51,7 @@ from app.models.auto_search import AutoSearch  # noqa: F401
 from app.models.icp import IcpProfileRow  # noqa: F401
 from app.models.prospect import Prospect  # noqa: F401
 from app.models.review import PersonReview, ReviewDecision  # noqa: F401
+from app.models.world import WorldCell, WorldSearch  # noqa: F401
 from app.models.outreach import ContactEvent, Deal, EmailTemplate, WebSearch  # noqa: F401
 from app.models.person import (  # noqa: F401
     DomainEmailProfile,
@@ -71,7 +72,7 @@ __all__ = [
     "Prospect", "ProspectStatus", "ContactAcquisition",
     "Brief", "BriefRun", "BriefStatus", "BriefRunStatus",
     "WantedField", "FieldStrictness",
-    "AutoSearch", "IcpProfileRow",
+    "AutoSearch", "IcpProfileRow", "WorldCell", "WorldSearch",
     "PersonReview", "ReviewDecision",
     "ContactEvent", "Deal", "EmailTemplate", "WebSearch",
 ]

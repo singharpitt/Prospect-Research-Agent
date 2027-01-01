@@ -643,9 +643,13 @@ export interface OutreachList {
   counts: Record<OutreachView, number>;
   cities: string[];
   lists: ContactList[];
-  countries: string[];
+  countries: CountryCount[];
+  industries: IndustryCount[];
   items: OutreachTarget[];
 }
+
+export interface CountryCount { code: string; count: number }
+export interface IndustryCount { key: string; name: string; count: number }
 
 export interface ContactList { id: string; name: string; count: number }
 
@@ -657,6 +661,8 @@ export interface TodayList {
   begun: number;
   per_day: number;
   lists: ContactList[];
+  countries: CountryCount[];
+  industries: IndustryCount[];
 }
 
 export interface ResultRow {
@@ -715,6 +721,37 @@ export interface AutoSearch {
   } | null;
   left: number;
   next_run_at: string | null;
+}
+
+export interface WorldArea {
+  key: string;
+  name: string;
+  searches: number;
+  websites: number;
+  companies: number;
+}
+
+export interface WorldSettings {
+  enabled: boolean;
+  per_day: number;
+  industries_off: string[];
+  countries_off: string[];
+}
+
+export interface WorldSearch extends WorldSettings {
+  used: number;
+  limit: number;
+  stops_at: number;
+  searched: number;
+  first_pass_left: number;
+  running: boolean;
+  last_run_at: string | null;
+  last_result: {
+    searched?: number; websites_seen?: number; websites_added?: number; stopped?: string | null;
+  } | null;
+  next_run_at: string | null;
+  groups: { name: string; industries: WorldArea[] }[];
+  countries: WorldArea[];
 }
 
 export interface SiteFinding { kind: string; sentence: string; url: string }

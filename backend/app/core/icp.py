@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from app.core.world import COUNTRIES
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -152,6 +153,33 @@ def ensure_local_profile(session, country: str) -> ICPProfile:
         ))
         session.flush()
     return profile_for(session, LOCAL_PROFILE)
+
+
+#: Companies the world search found. Stored when the first one is kept.
+WORLD_PROFILE = "world_businesses"
+
+
+def ensure_world_profile(session) -> None:
+    """Scoring for the world search, created the first time it is needed."""
+    from sqlalchemy import select
+
+    from app.models.icp import IcpProfileRow
+
+    if session.scalar(select(IcpProfileRow.id).where(IcpProfileRow.key == WORLD_PROFILE)) is None:
+        profile = world_profile()
+        session.add(IcpProfileRow(
+            key=profile.key, name=profile.name, definition=profile.as_dict(), is_default=False,
+        ))
+        session.flush()
+
+
+def world_profile() -> ICPProfile:
+    """Like the local one, for every catalogue country, and a website is required."""
+    codes = [c.code for c in COUNTRIES]
+    return replace(
+        local_profile(codes[0]), key=WORLD_PROFILE, name="World businesses",
+        allowed_countries=codes, country_weights=dict.fromkeys(codes, 1.0), require_domain=True,
+    )
 
 
 def local_profile(country: str) -> ICPProfile:

@@ -46,6 +46,7 @@ export const jobWord = map({
   "person.find_linkedin": "Find a LinkedIn link", "prospect.evaluate": "Judge a person",
   "brief.run": "Start a brief", "brief.track": "Follow a brief",
   "brief.learn": "Learn names from saved pages", "auto.search": "Automatic search",
+  "world.search": "Whole world search",
   "maintenance.reap": "Clean up stuck jobs", "maintenance.backup": "Back up the data",
   "maintenance.schedule_refresh": "Plan rechecks",
   "maintenance.source_intake": "Look for new companies",

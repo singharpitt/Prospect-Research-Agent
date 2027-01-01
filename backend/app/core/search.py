@@ -25,6 +25,7 @@ from typing import Protocol
 import httpx
 
 from app.config import Settings
+from app.core.world import COUNTRIES
 from app.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -129,15 +130,9 @@ DIRECTORY_SITES = (
     "ambitionbox.com", "indeed.com", "naukri.com",
 )
 
-#: Country names as Tavily spells them, for the countries most often searched.
-#: Any other country is still named in the query text.
-_TAVILY_COUNTRY = {
-    "IN": "india", "US": "united states", "GB": "united kingdom", "DE": "germany",
-    "FR": "france", "NL": "netherlands", "AU": "australia", "CA": "canada",
-    "AE": "united arab emirates", "SG": "singapore", "NP": "nepal", "BD": "bangladesh",
-    "LK": "sri lanka", "IT": "italy", "ES": "spain", "CH": "switzerland",
-    "AT": "austria", "IE": "ireland", "ZA": "south africa", "NZ": "new zealand",
-}
+#: Country names as Tavily spells them. Any other country is only named in the
+#: query text.
+_TAVILY_COUNTRY = {c.code: c.name.lower() for c in COUNTRIES} | {"CZ": "czech republic"}
 
 
 class SearchError(Exception):

@@ -7,7 +7,7 @@ import { Link, useParams } from "react-router-dom";
 import { Failed, Field, Loading, errorText } from "../components/ui";
 import { api, type Deal, type EmailTemplate, type OutreachTarget, type Quote as QuoteData } from "../lib/api";
 import { day } from "../lib/format";
-import { BY_COUNTRY, MONEY, money, useDeals } from "./Pipeline";
+import { MONEY, currencyFor, money, useDeals } from "./Pipeline";
 
 export default function Quote() {
   const { id = "" } = useParams();
@@ -30,7 +30,7 @@ export default function Quote() {
     sender: earlier?.sender ?? (templates.data.find((x) => x.signature)?.signature ?? "").replace(/^[^\n]*,\s*\n/, ""),
     receiver: [t.contacts[0]?.name, t.company, t.city].filter(Boolean).join("\n"),
     items: [{ what: "", amount: "" }],
-    currency: deal?.currency ?? BY_COUNTRY[t.country ?? ""] ?? "INR",
+    currency: deal?.currency ?? currencyFor(t.country),
   };
   return <QuoteForm id={id} company={t.company} start={start} />;
 }

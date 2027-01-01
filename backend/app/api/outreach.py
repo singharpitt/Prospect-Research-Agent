@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.acquisition.http import FetchError
 from app.api.deps import require_token
 from app.config import get_settings
-from app.core import contact_import, email_writer, site_check
+from app.core import contact_import, email_writer, site_check, world, world_search
 from app.core.outreach import (
     NEW_PER_DAY,
     VIEWS,
@@ -101,12 +101,24 @@ class ListOut(BaseModel):
     count: int
 
 
+class CountryCount(BaseModel):
+    code: str
+    count: int
+
+
+class IndustryCount(BaseModel):
+    key: str
+    name: str
+    count: int
+
+
 class TargetList(BaseModel):
     total: int
     counts: dict[str, int]
     cities: list[str]
     lists: list[ListOut]
-    countries: list[str]
+    countries: list[CountryCount]
+    industries: list[IndustryCount]
     items: list[TargetOut]
 
 
@@ -122,6 +134,24 @@ def _out(t: Target, *, off_limits: bool = False) -> TargetOut:
         unanswered={c: t.unanswered(c) for c in ("email", "whatsapp")},
         events=[EventOut.model_validate(e) for e in t.events], off_limits=off_limits,
     )
+
+
+def _areas(
+    targets: list[Target], found_as: dict[str, str]
+) -> tuple[list[CountryCount], list[IndustryCount]]:
+    """The countries and industries these companies are in."""
+    countries = Counter(t.organization.country_code for t in targets if t.organization.country_code)
+    industries = Counter(found_as.get(t.organization.primary_domain) for t in targets)
+    return (
+        [CountryCount(code=code, count=n) for code, n in sorted(countries.items())],
+        [IndustryCount(key=i.key, name=i.name, count=industries[i.key])
+         for i in world.INDUSTRIES if industries[i.key]],
+    )
+
+
+def _in_area(t: Target, country: str, industry: str, found_as: dict[str, str]) -> bool:
+    return (not country or t.organization.country_code == country) and (
+        not industry or found_as.get(t.organization.primary_domain) == industry)
 
 
 def _organization(db: Session, organization_id: uuid.UUID) -> Organization:
@@ -154,6 +184,7 @@ def list_targets(
     city: str = Query("", max_length=128),
     list_id: str = Query("", alias="list", max_length=64),
     country: str = Query("", max_length=2),
+    industry: str = Query("", max_length=64),
     named: bool = False,
     limited: bool = False,
     limit: int = Query(50, ge=1, le=200),
@@ -165,13 +196,15 @@ def list_targets(
         raise HTTPException(422, f"view must be one of {', '.join(VIEWS)}")
     reachable = [t for t in load_targets(db) if (t.phones if channel == "call" else t.emails)]
     cities = Counter(t.city for t in reachable if t.city)
+    found_as = world_search.industry_of(db)
+    countries, industries = _areas(reachable, found_as)
     needle = q.strip().lower()
     digits = "".join(ch for ch in q if ch.isdigit())
     matching = [
         t for t in reachable
         if (not city or t.city == city)
         and _in_list(t, list_id)
-        and (not country or t.organization.country_code == country)
+        and _in_area(t, country, industry, found_as)
         and (not named or t.contacts) and (not limited or t.limited)
         and (
             not needle
@@ -201,7 +234,7 @@ def list_targets(
     return TargetList(
         total=len(chosen), counts=counts, cities=[c for c, _ in cities.most_common()],
         lists=_lists(db, reachable),
-        countries=sorted({t.organization.country_code for t in reachable if t.organization.country_code}),
+        countries=countries, industries=industries,
         items=[_out(t) for t in chosen[offset:offset + limit]],
     )
 
@@ -350,6 +383,8 @@ class TodayOut(BaseModel):
     begun: int
     per_day: int
     lists: list[ListOut]
+    countries: list[CountryCount]
+    industries: list[IndustryCount]
 
 
 @router.get("/outreach/today", response_model=TodayOut)
@@ -357,18 +392,26 @@ def todays_list(
     today: date,
     since: datetime,
     list_id: str = Query("", alias="list", max_length=64),
+    country: str = Query("", max_length=2),
+    industry: str = Query("", max_length=64),
     db: Session = Depends(get_db),
 ) -> TodayOut:
     """Follow-ups first, then the best new companies, up to a day's share."""
     if since.tzinfo is None:
         raise HTTPException(422, "since needs a time zone")
     targets = load_targets(db)
-    due, fresh, begun = days_list([t for t in targets if _in_list(t, list_id)], today, since)
+    found_as = world_search.industry_of(db)
+    due, fresh, begun = days_list(
+        [t for t in targets if _in_list(t, list_id) and _in_area(t, country, industry, found_as)],
+        today, since,
+    )
+    reachable = [t for t in targets if t.phones or t.emails]
+    countries, industries = _areas(reachable, found_as)
     return TodayOut(
         due=[TodayItem(channel=c, target=_out(t)) for t, c in due],
         fresh=[TodayItem(channel=c, target=_out(t)) for t, c in fresh],
         begun=begun, per_day=NEW_PER_DAY,
-        lists=_lists(db, [t for t in targets if t.phones or t.emails]),
+        lists=_lists(db, reachable), countries=countries, industries=industries,
     )
 
 
@@ -420,8 +463,13 @@ class DealOut(BaseModel):
     quote: dict | None = None
 
 
+#: Catalogue countries that use the euro. Pipeline.tsx keeps the same list.
+_EURO = ("AT", "BE", "DE", "ES", "FI", "FR", "GR", "IE", "IT", "NL", "PT")
+
+
 def _currency(org: Organization) -> str:
-    return {"GB": "GBP", "US": "USD", "DE": "EUR", "AT": "EUR"}.get(org.country_code or "", "INR")
+    code = org.country_code or "IN"
+    return {"IN": "INR", "GB": "GBP"}.get(code, "EUR" if code in _EURO else "USD")
 
 
 def _deal_out(deal: Deal, org: Organization, person: str | None) -> DealOut:

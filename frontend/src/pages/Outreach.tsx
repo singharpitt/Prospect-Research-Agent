@@ -7,7 +7,7 @@ import { Link, NavLink, useParams, useSearchParams } from "react-router-dom";
 import { ContactForm, ContactHistory, ReplyForm, waysFor } from "../components/outreach";
 import { Failed, Field, Loading, Pager, Tabs, errorText } from "../components/ui";
 import {
-  api, type Channel, type ContactList, type EmailTemplate, type OutreachList, type OutreachTarget, type OutreachView, type TodayList, type Way,
+  api, type Channel, type ContactList, type CountryCount, type EmailTemplate, type IndustryCount, type OutreachList, type OutreachTarget, type OutreachView, type TodayList, type Way,
 } from "../lib/api";
 import { day, onDay } from "../lib/format";
 import { COUNTRIES, country, outcomeWord, plural } from "../lib/words";
@@ -61,12 +61,45 @@ function ListPicker({ id, lists, value, onPick }: {
   );
 }
 
+function AreaPickers({ id, countries, industries, country: where, industry, onPick }: {
+  id: string; countries?: CountryCount[]; industries?: IndustryCount[];
+  country: string; industry: string; onPick: (key: "country" | "industry", value: string) => void;
+}) {
+  return (
+    <>
+      <Field id={`${id}-country`} label="Country" w="120px">
+        <select id={`${id}-country`} value={where} onChange={(e) => onPick("country", e.target.value)}>
+          <option value="">Any</option>
+          {countries?.map((c) => <option key={c.code} value={c.code}>{country(c.code)} ({c.count})</option>)}
+        </select>
+      </Field>
+      <Field id={`${id}-industry`} label="Industry" w="120px">
+        <select id={`${id}-industry`} value={industry} onChange={(e) => onPick("industry", e.target.value)}>
+          <option value="">Any</option>
+          {industries?.map((i) => <option key={i.key} value={i.key}>{i.name} ({i.count})</option>)}
+        </select>
+      </Field>
+    </>
+  );
+}
+
 function Today() {
   const [params, setParams] = useSearchParams();
   const list = params.get("list") ?? "";
+  const where = params.get("country") ?? "";
+  const industry = params.get("industry") ?? "";
   const [picked, setPicked] = useState<string | null>(null);
   const [said, setSaid] = useState<string | null>(null);
-  const query = new URLSearchParams({ today: day(), since: dayStart(), list });
+  const query = new URLSearchParams({ today: day(), since: dayStart(), list, country: where, industry });
+  const pick = (key: string, value: string) => {
+    setPicked(null);
+    setParams((old) => {
+      const next = new URLSearchParams(old);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      return next;
+    }, { replace: true });
+  };
   const work = useQuery({
     queryKey: ["outreach", "today", query.toString()],
     queryFn: () => api.get<TodayList>(`/api/outreach/today?${query}`),
@@ -74,7 +107,7 @@ function Today() {
   });
   if (work.isLoading) return <Loading what="today's list" />;
   if (work.isError) return <Failed error={work.error} what="Today's list" />;
-  const { due, fresh, begun, per_day, lists } = work.data!;
+  const { due, fresh, begun, per_day, lists, countries, industries } = work.data!;
   const all = [...due, ...fresh];
   const current = all.find((i) => i.target.organization_id === picked) ?? all[0];
   const group = (title: string, items: typeof all, none: string) => (
@@ -94,9 +127,10 @@ function Today() {
   return (
     <div className="split">
       <div className="side">
-        <div style={{ marginBottom: 18 }}>
-          <ListPicker id="day-list" lists={lists} value={list}
-            onPick={(v) => { setPicked(null); setParams(v ? { list: v } : {}, { replace: true }); }} />
+        <div className="row" style={{ gap: 10, marginBottom: 18 }}>
+          <ListPicker id="day-list" lists={lists} value={list} onPick={(v) => pick("list", v)} />
+          <AreaPickers id="day" countries={countries} industries={industries}
+            country={where} industry={industry} onPick={pick} />
         </div>
         <div className="queue">
           {group(`Follow up, ${due.length}`, due, "Nothing is due today.")}
@@ -115,7 +149,7 @@ function Today() {
   );
 }
 
-const FILTERS = ["q", "list", "country", "city", "named", "limited"];
+const FILTERS = ["q", "list", "country", "industry", "city", "named", "limited"];
 
 function Work({ channel }: { channel: Channel }) {
   const [params, setParams] = useSearchParams();
@@ -173,12 +207,9 @@ function Work({ channel }: { channel: Channel }) {
                 {list.data?.cities.map((c) => <option key={c}>{c}</option>)}
               </select>
             </Field>
-            <Field id="o-country" label="Country" w="120px">
-              <select id="o-country" value={get("country")} onChange={(e) => set({ country: e.target.value })}>
-                <option value="">Any</option>
-                {list.data?.countries.map((c) => <option key={c} value={c}>{country(c)}</option>)}
-              </select>
-            </Field>
+            <AreaPickers id="o" countries={list.data?.countries} industries={list.data?.industries}
+              country={get("country")} industry={get("industry")}
+              onPick={(key, v) => { setPicked(null); set({ [key]: v }); }} />
           </div>
           <div className="acts" style={{ gap: "0 20px", marginBottom: 12 }}>
             {([["named", "Owner or manager known"], ["limited", "Limited company"]] as const).map(([key, label]) => (

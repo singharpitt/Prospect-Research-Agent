@@ -25,6 +25,7 @@ from app.core.blockers import BLOCKERS, classify_buyers, open_reviews, tally
 from app.core.buyer import normalize_title
 from app.core.icp import (
     LOCAL_PROFILE,
+    WORLD_PROFILE,
     ICPProfile,
     ICPResult,
     profile_for,
@@ -168,6 +169,10 @@ def score_for_pipeline(
         # The operator chose this company by hand; a missing website is no reason
         # to turn it away. Last, so a company with a website is judged as usual.
         profiles.append(profile_for(session, LOCAL_PROFILE))
+    if organization.icp_profile_key == WORLD_PROFILE:
+        # Its brief may have been deleted since; the general profile's short list
+        # of countries must not then turn it away.
+        profiles.append(profile_for(session, WORLD_PROFILE))
 
     first: ICPResult | None = None
     for profile in profiles:

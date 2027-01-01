@@ -68,7 +68,7 @@ def test_filters_narrow_the_queue(api, db):  # noqa: F811
     assert _names(api, limited=True, list=uk) == ["Soap Ltd"]
     page = api.get("/api/outreach", params={"channel": "email", "today": "2027-01-02"}).json()
     assert {x["name"]: x["count"] for x in page["lists"]} == {"UK shops": 2, "Plants": 1}
-    assert page["countries"] == ["GB", "IN"]
+    assert page["countries"] == [{"code": "GB", "count": 2}, {"code": "IN", "count": 1}]
     first = {i["company"]: i["check_first"] for i in page["items"]}
     assert first == {"Candle Shop": True, "Soap Ltd": False, "Steel Works": False}
 

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Failed, Field, Loading, errorText } from "../components/ui";
-import { api, type AutoSearch } from "../lib/api";
+import { api, type AutoSearch, type WorldArea, type WorldSearch, type WorldSettings } from "../lib/api";
 import { ago } from "../lib/format";
 import { COUNTRIES, country, plural } from "../lib/words";
 
@@ -28,7 +28,8 @@ export default function AutoSearches() {
   if (plans.isLoading) return <Loading what="automatic searches" />;
   if (plans.isError) return <Failed error={plans.error} what="Automatic searches" />;
   const all = plans.data!;
-  const current = picked === "new" ? undefined : all.find((p) => p.id === picked) ?? all[0];
+  const current = all.find((p) => p.id === picked);
+  const world = picked !== "new" && !current;
   return (
     <>
       <div className="head">
@@ -41,6 +42,11 @@ export default function AutoSearches() {
       {usage.data && !usage.data.connected ? <div className="alert" style={{ marginBottom: 16 }}>No search service is connected, so nothing can be searched.</div> : null}
       <div className="split">
         <div className="side">
+          <button className="list-btn" aria-pressed={world} onClick={() => setPicked(null)}>
+            <strong>Whole world</strong>
+            <span className="small">Every country, by industry</span>
+          </button>
+          <h3 style={{ margin: "16px 0 8px" }}>Own lists</h3>
           <button className="btn wide" style={{ marginBottom: 8 }} onClick={() => setPicked("new")}>New automatic search</button>
           {all.map((p) => (
             <button key={p.id} className="list-btn" aria-pressed={p === current} onClick={() => setPicked(p.id)}>
@@ -51,10 +57,109 @@ export default function AutoSearches() {
           {usage.data ? <p className="note">{usage.data.used} of {usage.data.limit.toLocaleString("en-US")} free searches used this month. Automatic searches stop at 80%.</p> : null}
         </div>
         <div className="main">
-          <PlanForm key={current?.id ?? "new"} plan={current} onSaved={setPicked} />
+          {world ? <World /> : <PlanForm key={current?.id ?? "new"} plan={current} onSaved={setPicked} />}
         </div>
       </div>
     </>
+  );
+}
+
+const WORLD_KEY = ["world-search"];
+
+function World() {
+  const qc = useQueryClient();
+  const world = useQuery({
+    queryKey: WORLD_KEY, queryFn: () => api.get<WorldSearch>("/api/world-search"), refetchInterval: 30_000,
+  });
+  const [perDay, setPerDay] = useState<number | null>(null);
+  const save = useMutation({
+    mutationFn: (change: Partial<WorldSettings>) => {
+      const { enabled, per_day, industries_off, countries_off } = world.data!;
+      return api.put<WorldSearch>("/api/world-search", { enabled, per_day, industries_off, countries_off, ...change });
+    },
+    onSuccess: (saved) => { qc.setQueryData(WORLD_KEY, saved); setPerDay(null); },
+  });
+  const now = useMutation({
+    mutationFn: () => api.post("/api/world-search/run"),
+    onSuccess: () => qc.invalidateQueries({ queryKey: WORLD_KEY }),
+  });
+  if (world.isLoading) return <Loading what="the world search" />;
+  if (world.isError) return <Failed error={world.error} what="The world search" />;
+  const w = world.data!;
+  const r = w.last_result;
+  const failure = save.error ?? now.error;
+  const toggle = (off: "industries_off" | "countries_off", key: string) =>
+    save.mutate({ [off]: w[off].includes(key) ? w[off].filter((k) => k !== key) : [...w[off], key] });
+  const table = (label: string, rows: WorldArea[], off: "industries_off" | "countries_off", filter: string) => (
+    <table>
+      <thead><tr><th>{label}</th><th>Searches</th><th>Companies</th></tr></thead>
+      <tbody>
+        {rows.map((a) => (
+          <tr key={a.key}>
+            <th scope="row">
+              <label className="check">
+                {/* Not `disabled` while saving: that would drop the keyboard focus. */}
+                <input type="checkbox" checked={!w[off].includes(a.key)} aria-disabled={save.isPending}
+                  onChange={() => { if (!save.isPending) toggle(off, a.key); }} />
+                {a.name}
+              </label>
+            </th>
+            <td>{a.searches}</td>
+            <td>
+              {a.companies
+                ? <Link to={`/outreach?${filter}=${a.key}`} aria-label={`${a.companies} companies in ${a.name}`}>{a.companies}</Link>
+                : 0}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+  return (
+    <div className="panel stack">
+      <div className="tell">
+        <strong>
+          {w.enabled ? "On." : "Switched off."} {plural(w.searched, "search", "searches")} done.
+          {w.running ? " Searching now." : w.enabled ? ` Next run ${w.next_run_at && new Date(w.next_run_at) > new Date() ? ago(w.next_run_at) : "starts soon"}.` : ""}
+        </strong>
+        {w.last_run_at && r ? (
+          <div>
+            Last run {ago(w.last_run_at)}: {plural(r.websites_added ?? 0, "new website")} kept from {r.websites_seen ?? 0} seen.
+            {r.stopped ? ` ${r.stopped}` : ""}
+          </div>
+        ) : null}
+        <div>{plural(w.first_pass_left, "country and industry pair")} not searched yet.</div>
+        <div>{w.used} of {w.limit.toLocaleString("en-US")} free searches used this month. This stops at {w.stops_at.toLocaleString("en-US")}.</div>
+      </div>
+      <div className="acts">
+        <button className="btn" disabled={save.isPending} onClick={() => save.mutate({ enabled: !w.enabled })}>
+          {w.enabled ? "Switch off" : "Switch on"}
+        </button>
+        <button className="btn line" disabled={now.isPending || w.running} onClick={() => now.mutate()}>Search now</button>
+      </div>
+      <form className="row" onSubmit={(e) => { e.preventDefault(); save.mutate({ per_day: perDay ?? w.per_day }); }}>
+        <Field id="w-day" label="Searches a day" w="130px">
+          <input id="w-day" type="number" min={1} max={30} required value={perDay ?? w.per_day} onChange={(e) => setPerDay(Number(e.target.value))} />
+        </Field>
+        <button className="btn line" disabled={save.isPending || perDay === null}>Save</button>
+      </form>
+      {failure ? <div className="alert" role="alert">{errorText(failure)}</div> : null}
+      {now.isSuccess ? <div className="tell" role="status">Started. Reading websites can take an hour.</div> : null}
+      <p className="note" style={{ margin: 0 }}>Untick what you do not want searched. The number of companies opens them in Outreach.</p>
+      <div>
+        <h2>Industries</h2>
+        {w.groups.map((g) => (
+          <section key={g.name} style={{ marginTop: 16 }}>
+            <h3>{g.name}</h3>
+            {table("Industry", g.industries, "industries_off", "industry")}
+          </section>
+        ))}
+      </div>
+      <div>
+        <h2>Countries</h2>
+        {table("Country", w.countries, "countries_off", "country")}
+      </div>
+    </div>
   );
 }
 

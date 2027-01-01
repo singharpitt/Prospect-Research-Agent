@@ -12,6 +12,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
+import phonenumbers
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -33,9 +34,25 @@ _LIMITED = re.compile(r"\b(?:ltd|limited|llp|plc|pvt)\b", re.IGNORECASE)
 CHANNELS = ("call", "email", "whatsapp")
 #: Owners read off a company's own page, as opposed to names on a list.
 OWNER_COLLECTORS = ("operator.owner", "site.owner")
-#: Mobile numbers, which may be on WhatsApp. A landline is not offered.
+#: Where even a company must generally agree before a first marketing email.
+ASK_FIRST = ("DE", "AT", "CH", "IT", "ES", "PL", "DK")
+#: Mobile numbers in India, Britain and Germany; other countries are looked up.
 _MOBILE = re.compile(r"\+(?:91[6-9]\d{9}|447\d{9}|491[567]\d{8,9})")
 VIEWS = ("due", "new", "later", "interested", "done")
+
+
+def is_mobile(number: str) -> bool:
+    """May be on WhatsApp. ``number`` is digits with a leading "+"; a landline is not."""
+    if number.startswith(("+91", "+44", "+49")):
+        return bool(_MOBILE.fullmatch(number))
+    try:
+        parsed = phonenumbers.parse(number, None)
+    except phonenumbers.NumberParseException:
+        return False
+    kind = phonenumbers.number_type(parsed)
+    # In +1 the two cannot be told apart, so the answer says nothing.
+    return kind == phonenumbers.PhoneNumberType.MOBILE or (
+        kind == phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE and parsed.country_code != 1)
 
 
 def imported_ids():
@@ -77,8 +94,9 @@ class Target:
 
     @property
     def check_first(self) -> bool:
-        """In the UK a sole trader must agree before a first email."""
-        return self.organization.country_code == "GB" and not self.limited
+        """In the UK a sole trader must agree before a first email; elsewhere, see ASK_FIRST."""
+        country = self.organization.country_code
+        return country in ASK_FIRST or (country == "GB" and not self.limited)
 
     @property
     def best_channel(self) -> str:
@@ -96,7 +114,7 @@ class Target:
     @property
     def mobiles(self) -> list[str]:
         digits = [re.sub(r"[^\d+]", "", p) for p in self.phones]
-        return [d for d in dict.fromkeys(digits) if _MOBILE.fullmatch(d)]
+        return [d for d in dict.fromkeys(digits) if is_mobile(d)]
 
     def unanswered(self, channel: str) -> int:
         """Messages sent in a row with nothing back."""

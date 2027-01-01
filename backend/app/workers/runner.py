@@ -37,6 +37,7 @@ from sqlalchemy import update
 
 from app.config import get_settings
 from app.core.auto_search import enqueue_due
+from app.core.world_search import enqueue_due_world
 from app.db import session_scope
 from app.jobq import claim, complete, enqueue, fail
 from app.logging_setup import configure_logging, get_logger
@@ -391,6 +392,7 @@ class Worker:
                         )
                         last_intake_sweep = now
                     enqueue_due(session, now)
+                    enqueue_due_world(session, now)
             except Exception as exc:  # noqa: BLE001
                 log.warning("worker.maintenance_failed", error=str(exc)[:200])
 

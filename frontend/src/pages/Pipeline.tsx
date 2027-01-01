@@ -13,7 +13,10 @@ const STAGES: [DealStage, string][] = [
   ["interested", "Interested"], ["meeting", "Meeting"], ["quote", "Quote sent"], ["won", "Won"], ["lost", "Lost"],
 ];
 export const MONEY = ["INR", "GBP", "EUR", "USD"];
-export const BY_COUNTRY: Record<string, string> = { GB: "GBP", US: "USD", DE: "EUR", AT: "EUR" };
+/** Catalogue countries that use the euro. api/outreach.py keeps the same list. */
+const EURO = ["AT", "BE", "DE", "ES", "FI", "FR", "GR", "IE", "IT", "NL", "PT"];
+export const currencyFor = (country: string | null | undefined) =>
+  !country || country === "IN" ? "INR" : country === "GB" ? "GBP" : EURO.includes(country) ? "EUR" : "USD";
 
 export const money = (amount: number, currency: string) =>
   new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-GB", {
@@ -105,7 +108,7 @@ function DealForm({ organizationId, deal, country }: {
   const qc = useQueryClient();
   const [stage, setStage] = useState<DealStage | null>(deal?.stage ?? null);
   const [amount, setAmount] = useState(deal?.amount?.toString() ?? "");
-  const [currency, setCurrency] = useState(deal?.currency ?? BY_COUNTRY[country ?? ""] ?? "INR");
+  const [currency, setCurrency] = useState(deal?.currency ?? currencyFor(country));
   const [note, setNote] = useState(deal?.note ?? "");
   const refresh = () => Promise.all([["deals"], ["outreach"]].map((queryKey) => qc.invalidateQueries({ queryKey })));
   const save = useMutation({

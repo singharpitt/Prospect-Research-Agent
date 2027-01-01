@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.acquisition.http import FetchError, fetch
 from app.config import Settings
-from app.core import company_search, site_facts
+from app.core import company_search, site_facts, world
 from app.core.brief import MAX_WEBSITES
 from app.core.brief_run import is_running, start_run
 from app.core.brief_scope import organization_ids
@@ -26,6 +26,7 @@ from app.models.base import JobStatus, OrgStatus
 from app.models.brief import Brief, BriefStatus
 from app.models.ops import Job
 from app.models.organization import Organization
+from app.models.person import Person
 
 log = get_logger(__name__)
 
@@ -76,24 +77,28 @@ def _is_shopify(session: Session, domain: str) -> bool:
     return page.ok and any(mark in page.text for mark in _SHOPIFY)
 
 
-def _brief_for(session: Session, plan: AutoSearch, adding: int) -> Brief:
-    brief = session.get(Brief, plan.brief_id) if plan.brief_id else None
+def brief_for(
+    session: Session, brief: Brief | None, name: str, adding: int, *,
+    country: str, icp_profile_key: str | None, notes: str,
+) -> Brief:
+    """``brief`` while it has room, otherwise a new one under the same name."""
     if brief is not None and len(brief.company_filters.get("websites") or []) + adding <= MAX_WEBSITES:
         return brief
-    name = f"Auto: {plan.name}"[:110]
-    same = session.scalars(select(Brief.name).where(Brief.name.startswith(name, autoescape=True))).all()
+    name = name[:110]
+    # Not every name that starts alike: "Niger" is not a part of "Nigeria".
+    parts = session.scalar(select(func.count()).select_from(Brief).where(or_(
+        Brief.name == name, Brief.name.startswith(f"{name}, part ", autoescape=True))))
     brief = Brief(
-        name=f"{name}, part {len(same) + 1}" if same else name,
-        status=BriefStatus.ACTIVE, icp_profile_key=plan.icp_profile_key,
-        geography={"country": plan.country_code, "regions": ["all"], "cities": ["all"]},
+        name=f"{name}, part {parts + 1}" if parts else name,
+        status=BriefStatus.ACTIVE, icp_profile_key=icp_profile_key,
+        geography={"country": country, "regions": ["all"], "cities": ["all"]},
         target_roles=[], wanted_fields=["person_email", "company_email", "phone", "address"],
         field_strictness={}, company_limit=MAX_WEBSITES,
         company_filters={"keywords": [], "websites": [], "size_band": None, "name_excludes": []},
-        notes="Filled by an automatic search.",
+        notes=notes,
     )
     session.add(brief)
     session.flush()
-    plan.brief_id = brief.id
     return brief
 
 
@@ -138,7 +143,11 @@ def run(session: Session, settings: Settings, plan: AutoSearch) -> dict:
     if plan.shopify_only:
         fits = [d for d in fits[:MAX_LOOKS] if _is_shopify(session, d)]
     if fits:
-        brief = _brief_for(session, plan, len(fits))
+        brief = brief_for(
+            session, brief, f"Auto: {plan.name}", len(fits), country=plan.country_code,
+            icp_profile_key=plan.icp_profile_key, notes="Filled by an automatic search.",
+        )
+        plan.brief_id = brief.id
         old = brief.company_filters.get("websites") or []
         fits = [d for d in fits if d not in old]
     if fits:
@@ -154,8 +163,12 @@ def run(session: Session, settings: Settings, plan: AutoSearch) -> dict:
 
 
 def after_reading(session: Session, brief: Brief) -> dict:
-    """Learn names from the saved pages; set aside what is outside the plan's area."""
+    """Learn names from the saved pages; set aside what is outside the search's area."""
     plan = session.scalar(select(AutoSearch).where(AutoSearch.brief_id == brief.id))
+    country = (
+        world.COUNTRY.get((brief.geography or {}).get("country"))
+        if brief.notes == world.WORLD_NOTE else None
+    )
     learned = aside = 0
     for org_id in organization_ids(session, brief.id):
         org = session.get(Organization, org_id)
@@ -165,7 +178,20 @@ def after_reading(session: Session, brief: Brief) -> dict:
         if not saved:
             continue
         learned += bool(site_facts.learn(session, org, saved))
-        if plan and not site_facts.mentions(" ".join(text for _, text in saved), plan.places):
+        text = " ".join(text for _, text in saved)
+        outside = bool(plan) and not site_facts.mentions(text, plan.places)
+        if country:
+            phones = [org.phone, *session.scalars(
+                select(Person.phone).where(Person.organization_id == org.id))]
+            outside = not (
+                site_facts.mentions(text, country.places)
+                or world.calls_there(country, phones)
+                or world.ending_matches(country, org.primary_domain)
+            )
+            # Filters and the email caution go by the company's country.
+            if not outside and not org.country_code:
+                org.country_code = country.code
+        if outside:
             org.status = OrgStatus.ARCHIVED
             aside += 1
         session.commit()
